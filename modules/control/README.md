@@ -65,7 +65,7 @@ Minimal Agent SOP for a host:
 3. Keep domain undo/cancel/dry-run semantics in that domain. Carry authority to
    workers, recheck at execution, and stop a refused continuation.
 4. Capture actual renderer output with time/version/region provenance. The
-   [independent hanim CLI](https://github.com/Sunrisepeak/hanim/blob/main/tests/consumers/play) exercises real
+   [independent hanim CLI](https://github.com/Sunrisepeak/hanim/blob/main/tools/consumers/play) exercises real
    playback, 61-frame forward/reverse review and refusal without a display server.
 5. Revoke sessions on host disconnect/explicit revocation, observe `agent` logs
    and `control` trace spans. Logging callbacks run outside the policy mutex.
