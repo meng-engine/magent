@@ -7,6 +7,13 @@ export import openas;
 
 export namespace meng::agent::control {
 
+// The one language of operation patterns — a policy layer's operations, a grant's, a plugin's activation events:
+// "*" every operation, a name itself, "prefix.*" those under a prefix, "*.suffix" those ending so.
+[[nodiscard]] bool covers(std::string_view pattern, std::string_view name) noexcept;
+// What a list of patterns lets in: an operation a pattern covers and no `!pattern` takes out. Exclusions alone let
+// in all else; an empty list lets in none.
+[[nodiscard]] bool lets_in(const std::vector<std::string>& patterns, std::string_view operation);
+
 [[nodiscard]] std::optional<openas::Cap> parse_cap(std::string_view text) noexcept;
 [[nodiscard]] std::string cap_name(const openas::Cap& cap);
 enum class Mode : std::uint8_t { automatic, development, dual_user };
@@ -14,13 +21,18 @@ enum class Mode : std::uint8_t { automatic, development, dual_user };
 [[nodiscard]] std::string_view mode_name(Mode mode) noexcept;
 [[nodiscard]] Mode mode_for_profile(std::string_view profile) noexcept;
 
-// Missing values inherit. An empty operations list denies everything;
-// exact names, prefix.* and * are supported. All layers intersect.
+// Missing values inherit. An empty operations list denies everything; exact names, `prefix.*`, `*.suffix` and `*`
+// let operations in, and the same patterns after `!` take them out again (a list of exclusions alone lets in
+// everything else). All layers intersect.
 struct Restrictions {
     std::optional<openas::Cap> cap;
     std::optional<bool> enabled, input;
     std::optional<Mode> mode;
     std::optional<std::vector<std::string>> operations;
+    // Operations a person is asked about first, whatever the cap lets run (a merge into the main line at `propose`):
+    // decided `ask`, so a session with a book of approvals queues them and the agent goes on. A grant given for one
+    // lets it run.
+    std::optional<std::vector<std::string>> asks;
 };
 struct Policy {
     Mode mode = Mode::dual_user;
@@ -30,6 +42,40 @@ struct Policy {
     Restrictions developer, user;
 };
 [[nodiscard]] Policy policy_for_profile(std::string_view profile, Mode requested = Mode::automatic);
+
+// The four levels of what agents may do (the design 2026-12-20 §13.4, D-344). Each is a preset of the mechanisms
+// above and adds no rule of its own; omui.config.ts's `agent` and Meng Studio use the same names.
+//   observe  reading alone: structure, properties, previews, history, facts           effects up to read
+//   propose  any reversible change in its own branches and stand-ins; a merge into
+//            the main line waits for a person's approval                             up to reversible, merges asked
+//   edit     reversible changes on the main line; irreversible and external ones
+//            asked first                                                              dual-user
+//   open     every declared capability; asking first is the agent's judgement
+//            (D-155, D-345)                                                           development
+enum class Level : std::uint8_t { observe, propose, edit, open };
+[[nodiscard]] std::optional<Level> parse_level(std::string_view text) noexcept;
+[[nodiscard]] std::string_view level_name(Level level) noexcept;
+// The operations that merge into the main line when a project names none: any history's merge.
+inline constexpr std::string_view default_merges = "*.history.merge";
+// A level as one layer's restrictions (a session's, an agent's): it narrows what is above it and never widens it.
+[[nodiscard]] Restrictions restrictions_of(Level level, std::span<const std::string> merges);
+// A level as a host's policy: its mode, with the restrictions above as the user's layer.
+[[nodiscard]] Policy policy_of(Level level, std::span<const std::string> merges);
+
+// `policy@1`, this package's kind: a project's or a person's levels — one for every agent, one for an agent named
+// as openas writes an actor — and the operations that merge into the main line.
+//     {"$format":"policy@1","policy":{"level":"edit","agents":{"agent:helper":"observe"},"merges":["*.history.merge"]}}
+struct Levels {
+    Level level = Level::edit;
+    std::map<std::string, Level, std::less<>> agents;
+    std::vector<std::string> merges{std::string(default_merges)};
+    // An actor's level: its own entry (by kind and name; a delegate by itself), else the one for every agent.
+    [[nodiscard]] Level of(const openas::Actor& actor) const;
+};
+// Levels from their snapshot. Error: what is wrong, at its JSON pointer, with the words allowed.
+[[nodiscard]] std::expected<Levels, std::string> read_levels(std::string_view snapshot);
+// Their snapshot: the same levels, the same bytes.
+[[nodiscard]] std::string write_levels(const Levels& levels);
 
 // Borrowed operation filter for snapshots and serialization adapters. It
 // performs no copies; effect ceilings and grants are evaluated by Access.
@@ -47,6 +93,8 @@ struct PolicyState {
     std::string source;
     std::array<Restrictions, 3> layers; // developer, user, session
     [[nodiscard]] bool allows(std::string_view operation) const;
+    // Whether a layer asks a person first about the operation (Restrictions::asks), and which ("" none).
+    [[nodiscard]] std::string_view asks(std::string_view operation) const;
 };
 
 class Session {
@@ -90,6 +138,14 @@ public:
     // Supply the transport/domain operation when different from name. An
     // empty operation falls back to name, never bypassing the restrictions.
     [[nodiscard]] openas::Decision decide(std::string_view name, openas::Effect effect, bool person,
+        const openas::Actor& actor, const Session* session = nullptr, std::string_view operation = {}) const;
+    // The same decision with its basis: what let it run, made it ask or refused it — the layer that left the
+    // operation out, the grant that covers it, or the cap and the mode. What the book of facts keeps (D-346).
+    struct Decided {
+        openas::Decision decision = openas::Decision::refuse;
+        std::string basis;
+    };
+    [[nodiscard]] Decided decide_with_basis(std::string_view name, openas::Effect effect, bool person,
         const openas::Actor& actor, const Session* session = nullptr, std::string_view operation = {}) const;
 private:
     [[nodiscard]] PolicyState effective_locked(const Session* session) const;

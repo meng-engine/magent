@@ -15,13 +15,15 @@
 //   → {"op":"find","q":"set something on fire"}       what answers an intent, across the subjects: operations, tasks,
 //                                                     what a subject's content names — each with requests to send
 //   → {"op":"log","since":12}                          what was asked here, as facts: every change, every failure (:facts)
+//   → {"op":"tree","subject":"document"}               a designed subject's nodes; `props`, `time`, `preview`, `at` its other
+//                                                     facets (meng.agent.design@1, :design), each decided as a reading
 //   → {"op":"world.observe","re":7, …}                one of them — decided first (meng.agent.control, openas)
 //
 // A program may carry catalogs of subjects it reaches elsewhere (a running application's `ui`, through `omui agent`):
 // `subjects` lists them apart (`carried`), `describe` and `find` cover them with the command that reaches each
 // (`through`), and a request of theirs runs nothing and answers that command.
 //
-// The session's own four requests have no dot in their names; a subject's
+// The session's own requests have no dot in their names; a subject's
 // operations are addressed under it (`world.…`), so neither can take the
 // other's name.
 //
@@ -54,6 +56,10 @@ export module meng.agent:subject;
 import std;
 import openas;
 import meng.agent.control;
+import :approvals;
+import :changes;
+import :claims;
+import :design;
 import :endpoint;
 import :envelope;
 import :facts;
@@ -105,6 +111,15 @@ public:
     virtual void operate(std::string_view operation, const Request& request, Answer& answer) = 0;
     // Once a pump, at the owner's safe point.
     virtual void poll() {}
+    // Its design's facets (meng.agent.design@1), when it is designed: what `tree`, `props`, `time`, `preview` and `at`
+    // answer. None: it is not.
+    [[nodiscard]] virtual Design* design() noexcept { return nullptr; }
+};
+
+// A subject that is designed (D-160, D-338): its catalog, and the facets of meng.agent.design@1 beside it.
+class DesignSubject : public Subject, public Design {
+public:
+    [[nodiscard]] Design* design() noexcept override { return this; }
 };
 
 // A catalog alone, as a subject that runs nothing: what a program carries of a subject it reaches elsewhere — a
@@ -149,6 +164,24 @@ struct SessionOptions {
     // Where what is asked goes on record (norm 11). None: the session keeps a book of its own; a host that
     // gives every session the same one lets each read what the others did.
     std::shared_ptr<Facts> facts;
+    // Where what changed goes, by address (meng.agent:changes). None: the session keeps a book of its own; a host
+    // that gives every session the same one lets each read, and take back, what the others changed.
+    std::shared_ptr<Changes> changes;
+    // Who holds which place while working on it (meng.agent:claims), and the clock its leases run on (seconds).
+    // None: claims are not held here. A host gives its sessions the same book, so that a person's gesture holds a
+    // property against an agent's write (refused, with when to try again) and a person's write takes an agent's
+    // claim over (the design 2026-12-20 §13.2).
+    std::shared_ptr<Claims> claims;
+    std::function<double()> clock;
+    // What brings a subject when an operation is asked that none here has (a plugin activated by the operations it
+    // declares): the subjects it brought, among which the operation is looked for again. None: not found.
+    std::function<std::vector<Subject*>(std::string_view operation)> wake;
+    // Requests that ask a person first, waiting for an answer without blocking (meng.agent:approvals). None: such a
+    // request is answered needs-answer, to be sent again with the person's answer.
+    std::shared_ptr<Approvals> approvals;
+    // Each agent's own level (policy@1's `agents`), narrowing what the access allows it: shared with whoever sets
+    // them (Meng Studio's workbench.policy.set). None: the access alone decides.
+    std::shared_ptr<meng::agent::control::Levels> levels;
     // The conversation's latest data record, as it was sent: what `{"$last": pointer}` reads. None: the
     // session's own. A host that makes a session for each request of one connection gives them the same
     // one, so a request there takes a value from the answer before it as anywhere else.
@@ -192,9 +225,22 @@ private:
     [[nodiscard]] std::vector<Subject*> reachable() const;
     // The command that reaches a carried subject's operation; empty for a subject held.
     [[nodiscard]] std::string through(const Subject& subject, std::string_view operation) const;
+    // `changes` and `undo`, the kernel's requests on the book of changes.
+    void changes_request(const Request& request, Answer& answer);
+    void undo_request(const Request& request, Answer& answer);
+    void claim_request(const Request& request, Answer& answer, bool release);
+    [[nodiscard]] double now() const;
+    [[nodiscard]] std::string who() const;
     std::vector<Subject*>        subjects_;
     SessionOptions               options_;
     std::shared_ptr<std::string> last_;  // the latest data record of this conversation, as it was sent
+    bool                         reverting_ = false;  // sending an `undo`'s request: its batch takes another back
+    std::shared_ptr<Pending>     open_;               // the transaction under way, if one
+    // `begin`, `commit`, `discard`; `approvals`, `approve`.
+    void transaction_request(const Request& request, Answer& answer);
+    void approvals_request(const Request& request, Answer& answer);
+    // The transaction's changes taken back, in reverse, but where another has written since. Answers how many.
+    std::size_t roll_back(Pending& pending);
 };
 
 // A conversation over lines (a pipe, a file, a terminal): each line of `in` a request, each record of its

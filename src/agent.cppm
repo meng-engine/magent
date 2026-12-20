@@ -6,7 +6,10 @@
 // part of it.
 export module meng.agent;
 
+export import :approvals;
+export import :changes;
 export import :claims;
+export import :design;
 export import :endpoint;
 export import :envelope;
 export import :facts;

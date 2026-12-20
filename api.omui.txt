@@ -1,5 +1,8 @@
 == meng.agent
+export import :approvals;
+export import :changes;
 export import :claims;
+export import :design;
 export import :endpoint;
 export import :envelope;
 export import :facts;
@@ -44,6 +47,76 @@ namespace meng::agent::session {
     [[nodiscard]] static std::expected<Session, std::string> load(const std::filesystem::path& file);
   };
 }
+== meng.agent:approvals
+namespace meng::agent {
+  struct Approval {
+    std::uint64_t id = 0;
+    std::string subject, operation;
+    std::string request;
+    openas::Actor actor{…};
+    openas::Effect effect = openas::Effect::read;
+    std::string basis;
+    enum class State : std::uint8_t { waiting, granted, refused, used } state = State::waiting;
+    std::string scope;
+    std::string by;
+  };
+  [[nodiscard]] std::string_view state_name(Approval::State state) noexcept;
+  [[nodiscard]] std::string json_of(const Approval& approval);
+  class Approvals {
+    std::uint64_t ask(Approval approval);
+    [[nodiscard]] std::vector<Approval> list(std::string_view actor = {…}, bool waiting = false) const;
+    std::expected<Approval, std::string> answer(std::uint64_t id, bool yes, std::string_view scope, std::string_view by);
+    [[nodiscard]] bool admits(std::optional<std::uint64_t> id, std::string_view actor, std::string_view operation);
+    void stop(std::string_view by);
+  };
+}
+== meng.agent:changes
+namespace meng::agent {
+  struct Delta {
+    std::uint64_t cursor = 0;
+    std::string subject;
+    std::string address;
+    std::string property;
+    std::string kind = "set";
+    std::string value;
+    std::string undo;
+    openas::Actor actor{…};
+    std::uint64_t fact = 0;
+    std::uint64_t batch = 0;
+    bool undone = false;
+    bool reviewed = false;
+  };
+  [[nodiscard]] std::string json_of(const Delta& delta);
+  struct Pending {
+    std::string actor;
+    std::vector<Delta> deltas;
+    std::vector<std::string> undos;
+    std::uint64_t since = 0;
+    std::string taken_by;
+  };
+  class Changes {
+    explicit Changes(std::size_t capacity = 4096) : capacity_(capacity);
+    std::uint64_t publish(std::vector<Delta> batch);
+    struct Asked {
+      std::uint64_t since = 0;
+      std::string_view subject;
+      std::string_view at;
+      std::size_t limit = 200;
+    };
+    [[nodiscard]] std::vector<Delta> read(const Asked& asked) const;
+    [[nodiscard]] std::uint64_t last() const noexcept;
+    [[nodiscard]] bool kept_since(std::uint64_t since) const noexcept;
+    [[nodiscard]] std::vector<Delta> last_of(std::string_view actor) const;
+    [[nodiscard]] std::optional<Delta> since_by_other(std::uint64_t batch, std::string_view actor) const;
+    void mark_undone(std::uint64_t batch);
+    void mark_reverting(std::uint64_t batch);
+    void open(const std::shared_ptr<Pending>& pending);
+    void take_over(std::string_view subject, std::string_view address, std::string_view property, std::string_view by);
+    std::size_t review(std::optional<std::uint64_t> batch, std::string_view subject, std::string_view at);
+    void take_over_all(std::string_view by);
+    [[nodiscard]] bool changed_by_other_since(std::uint64_t since, std::string_view actor, std::string_view subject, std::string_view address, std::string_view property) const;
+  };
+}
 == meng.agent:claims
 namespace meng::agent {
   struct Claim {
@@ -53,6 +126,7 @@ namespace meng::agent {
     std::string actor;
     std::string intent;
     double since = 0, until = 0;
+    double first = 0;
   };
   struct ClaimRequest {
     std::string part;
@@ -63,13 +137,104 @@ namespace meng::agent {
   };
   [[nodiscard]] bool within(std::string_view inner, std::string_view outer) noexcept;
   class Claims {
+    static constexpr double renew_limit = 30;
+    static constexpr double gesture_seconds = 2;
     std::expected<Claim, Claim> claim(const ClaimRequest& request, std::string_view actor, double now);
     bool release(std::string_view part, std::string_view property, std::string_view actor, bool anyones = false);
     void clear() noexcept;
     [[nodiscard]] std::vector<Claim> held(double now) const;
     [[nodiscard]] std::optional<Claim> over(std::string_view part, std::string_view actor, double now) const;
     [[nodiscard]] bool empty() const noexcept;
+    [[nodiscard]] std::vector<Claim> waiting(double now) const;
   };
+}
+== meng.agent:design
+namespace meng::agent {
+  inline constexpr std::string_view design_protocol = "meng.agent.design@1";
+  struct Facets {
+    bool sources = false;
+    bool operations = false;
+    bool structure = false;
+    bool properties = false;
+    bool preview = false;
+    bool time = false;
+  };
+  [[nodiscard]] std::vector<std::string_view> facet_names(const Facets& facets);
+  struct DesignNode {
+    std::string address;
+    std::string kind;
+    std::string label;
+    std::size_t children = 0;
+  };
+  struct NodeKind {
+    std::string kind, summary;
+    std::string insert;
+    std::string remove;
+    std::string move;
+  };
+  enum class ValueType : std::uint8_t { number, integer, boolean, text, vector, color, duration, ease, choice, reference, rotation, list, json, };
+  [[nodiscard]] std::string_view value_type_name(ValueType type) noexcept;
+  [[nodiscard]] std::optional<ValueType> parse_value_type(std::string_view text) noexcept;
+  struct DesignProperty {
+    std::string name;
+    ValueType type = ValueType::json;
+    std::string value;
+    std::string values;
+    std::string unit;
+    std::optional<double> minimum, maximum;
+    bool animatable = false;
+    bool optional = false;
+    std::string write;
+  };
+  struct TimeSpan {
+    std::string address, label;
+    double start = 0, end = 0;
+    std::string write;
+  };
+  struct TimeMarker {
+    std::string name;
+    double time = 0;
+  };
+  struct DesignTime {
+    double duration = 0;
+    double rate = 60;
+    std::vector<TimeMarker> markers;
+    std::vector<TimeSpan> spans;
+  };
+  inline constexpr std::string_view rgba8 = "image/x-rgba8";
+  struct PreviewAsk {
+    std::string at;
+    double time = 0;
+    std::string format;
+    double scale = 1;
+  };
+  struct Picture {
+    std::string format;
+    std::uint32_t width = 0, height = 0;
+    std::string bytes;
+  };
+  class Design {
+    virtual ~Design() = default;
+    [[nodiscard]] virtual Facets facets() const noexcept = 0;
+    [[nodiscard]] virtual Sources* sources() noexcept;
+    struct Place {
+      std::string address, property;
+    };
+    [[nodiscard]] virtual std::optional<Place> place_of(const Request& request) const;
+    [[nodiscard]] virtual std::expected<std::vector<DesignNode>, std::string> children(std::string_view address);
+    [[nodiscard]] virtual std::vector<NodeKind> kinds() const;
+    [[nodiscard]] virtual std::expected<std::vector<DesignProperty>, std::string> properties(std::string_view address);
+    [[nodiscard]] virtual std::expected<DesignTime, std::string> time(std::string_view at);
+    [[nodiscard]] virtual std::vector<std::string> formats() const;
+    [[nodiscard]] virtual std::expected<Picture, std::string> preview(const PreviewAsk& ask);
+    [[nodiscard]] virtual std::expected<std::vector<std::string>, std::string> at(std::string_view of, double x, double y, double time);
+  };
+  struct Filled {
+    std::string value, parent, address;
+    std::optional<std::int64_t> index;
+  };
+  [[nodiscard]] std::expected<std::string, std::string> fill(std::string_view request, const Filled& with);
+  [[nodiscard]] std::string operation_of(std::string_view request);
 }
 == meng.agent:endpoint
 namespace meng::agent {
@@ -88,6 +253,7 @@ namespace meng::agent {
     std::function<std::unique_ptr<Session>()> session;
     std::function<void()> wake;
     std::optional<std::uint16_t> loopback;
+    std::size_t per_connection = 0;
   };
   [[nodiscard]] std::filesystem::path default_directory();
   struct EndpointInfo {
@@ -129,12 +295,14 @@ namespace meng::agent {
 namespace meng::agent {
   [[nodiscard]] std::string json_text(std::string_view text);
   [[nodiscard]] std::string way_out(std::string_view why, std::string_view request);
+  class Answer;
   struct Request {
     std::string op;
     std::string re;
     std::string answer;
     openas::Actor actor{…};
     std::shared_ptr<const mlibs::json::Document> document;
+    std::function<bool(openas::Effect effect, std::string_view what, Answer& answer)> may_run;
     [[nodiscard]] mlibs::json::Node operator[](std::string_view key) const;
   };
   [[nodiscard]] std::expected<Request, std::string> parse_request(std::string_view line);
@@ -151,6 +319,17 @@ namespace meng::agent {
     void fact(std::uint64_t number);
     void ended(std::function<void(std::string_view code, std::string_view text)> told);
     [[nodiscard]] bool finished() const noexcept;
+    [[nodiscard]] std::string_view code() const noexcept;
+    void changed(std::string_view address, std::string_view property = {…}, std::string_view kind = "set", std::string_view value = {…});
+    void undo(std::string_view request);
+    struct Noted {
+      struct Change {
+        std::string address, property, kind, value;
+      };
+      std::vector<Change> changes;
+      std::string undo;
+    };
+    [[nodiscard]] std::shared_ptr<const Noted> noted() const noexcept;
     void record(std::string_view kind, std::string_view members);
     [[nodiscard]] Answer later();
     [[nodiscard]] bool deferred() const noexcept;
@@ -168,6 +347,7 @@ namespace meng::agent {
     std::string text;
     std::string request;
     std::string at;
+    std::string basis;
   };
   [[nodiscard]] std::string line_of(const Fact& fact);
   [[nodiscard]] std::string json_of(const Fact& fact);
@@ -181,6 +361,7 @@ namespace meng::agent {
       std::string_view subject;
       bool failed = false;
       std::size_t limit = 50;
+      std::string_view actor;
     };
     [[nodiscard]] std::vector<Fact> read(const Asked& asked) const;
     [[nodiscard]] std::uint64_t last() const noexcept;
@@ -338,6 +519,10 @@ namespace meng::agent {
     [[nodiscard]] virtual std::uint64_t state_hash() const;
     virtual void operate(std::string_view operation, const Request& request, Answer& answer) = 0;
     virtual void poll();
+    [[nodiscard]] virtual Design* design() noexcept;
+  };
+  class DesignSubject : public Subject, public Design {
+    [[nodiscard]] Design* design() noexcept override;
   };
   class CatalogSubject final : public Subject {
     CatalogSubject(std::string_view name, std::string_view interface_name, std::span<const meng::agent::control::CatalogEntry> operations, meng::agent::control::Guide guide = {…}, std::string_view listing = {…}) : name_(name), interface_(interface_name), operations_(operations), guide_(guide), listing_(listing);
@@ -359,6 +544,12 @@ namespace meng::agent {
     std::shared_ptr<const meng::agent::control::Session> session;
     openas::Actor actor{…};
     std::shared_ptr<Facts> facts;
+    std::shared_ptr<Changes> changes;
+    std::shared_ptr<Claims> claims;
+    std::function<double()> clock;
+    std::function<std::vector<Subject*>(std::string_view operation)> wake;
+    std::shared_ptr<Approvals> approvals;
+    std::shared_ptr<meng::agent::control::Levels> levels;
     std::shared_ptr<std::string> last;
     bool command_line = false;
   };

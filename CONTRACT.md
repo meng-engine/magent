@@ -28,9 +28,27 @@ An `error` has a `code` — `needs-answer`, `refused`, `not-found`, `invalid-arg
 | `{"op":"subjects"}` (or `help`) | who is here — each subject's name, interface, capabilities and state hash — and the session's own requests below |
 | `{"op":"describe","subject":…}` | what the subject is, the tasks to begin with (each step a request to send as it is), its operations with a line each; `"operation":…` one whole, with examples; `"detail":"full"` the catalog's listing |
 | `{"op":"find","q":…}` | operations, tasks and the subjects' content that have the words, the best first, each with requests to send; whole numbers, the same answer on every machine; nothing found says where to look |
-| `{"op":"log"}` | what was asked, as facts: every change and every failed request — who, of which subject, what, how it ended; `since`, `subject`, `failed`, `limit` |
+| `{"op":"log"}` | what was asked, as facts: every change and every failed request — who, of which subject, what, how it ended, and the decision's basis (`basis`); `since`, `subject`, `actor`, `failed`, `limit`. Reading another actor's facts is itself a fact |
+| `{"op":"changes"}` | what changed, by address, after a cursor: each change's subject, address, property, kind (set, insert, remove, move), value, who made it, its fact and its batch; `since`, `subject`, `at`, `limit`; the `cursor` to go on from and whether changes before it were dropped (`lost`) |
+| `{"op":"claim"}`, `{"op":"release"}` | hold a place of a subject (`subject`, `at`, `property`, `intent`, `seconds`) while working on it, or let it go; `{"op":"claim","list":true}` lists who holds what and who waits. While another holds a place, an agent's write there is refused with `held_by` and `retry_after`; a person's write takes an agent's claim over |
+| `{"op":"begin"}`, `{"op":"commit"}`, `{"op":"discard"}` | a transaction: the asker's changes apply as they come, held back from the book of changes and committed as one batch (one edit, one `undo`), or taken back in reverse when discarded — or when a person writes one of its places meanwhile, which the agent is told at its next request |
+| `{"op":"approvals"}`, `{"op":"approve"}` | with a book of approvals, a request decided `ask` waits without blocking the agent (`needs-answer`, `pending`); `approvals` lists the asker's own (a person's: all); a person's `approve` (`yes`/`no`, `once`/`session`/`always`) lets it run when sent again with `approval`, or unasked from now on |
+| `{"op":"review"}` | a person marks what agents changed as looked at: a `batch`, or everything under `at` of a `subject`; `changes` says `reviewed` |
+| `{"op":"undo"}` | the asker's own last batch of changes taken back by the request its subject gave (`Answer::undo`), decided and recorded as any request; refused, with ways out, when another actor has changed the same place since |
 
-Anything else is a subject's operation by its whole name (`world.observe`), decided before it runs: what a person must agree to ends in `needs-answer`, what the policy refuses is `refused` and does not run. The actor is the session's, never what the line claims.
+A designed subject (`DesignSubject`) answers the facets of `meng.agent.design@1` as requests of the session too, each decided as a reading; `subjects` and `describe` give its protocol and facets (`"design":{"protocol","facets"}`):
+
+| request | answers |
+|---|---|
+| `{"op":"tree","subject":…}` | its nodes depth first — address, kind, label, children, parent, depth; `at`, `depth`, `kind`, `q`, `limit`, `cursor`; `"kinds":true` each kind's `insert`, `remove`, `move` requests |
+| `{"op":"props","at":…}` | a node's typed properties — `number`, `integer`, `boolean`, `text`, `vector`, `color`, `duration`, `ease`, `choice`, `reference`, `rotation`, `list`, `json` — each value (`null` for an `optional` one absent), and `write`: the request of its catalog that sets it, `{"$value":{}}` where the value goes; `names`, `brief` |
+| `{"op":"time"}` | its length (`ends`), rate, markers, and when each timed node runs, with the request that sets its length |
+| `{"op":"preview","time":…}` | a moment as a picture: its format (`image/x-rgba8`, `image/svg+xml`, …), size, hash and bytes (`"bytes":false`: the hash alone) |
+| `{"op":"at","x":…,"y":…,"time":…}` | the node that drew the pixel, and those bearing on it there |
+
+The facets only read: a change is always an operation of the subject's catalog, so an editor's edit and an agent's request are decided, recorded and undone alike. A facet the subject lacks is `not-found`, naming those it has.
+
+Anything else is a subject's operation by its whole name (`world.observe`), decided before it runs: what a person must agree to ends in `needs-answer`, what the policy refuses is `refused` and does not run. The actor is the session's, never what the line claims. An operation whose effect is what it runs (`delegated`: a node's action, a verb) is decided as a reading here and each effect it runs is decided where it runs; the request carries the session's decision for that (`Request::may_run`), which ends the answer as the operation's own decision would — `refused`, or `needs-answer` with an approval queued once a request where the session keeps them, run when answered yes or approved — so a subject that also decides by an access of its own applies the stricter of the two.
 
 ## 4. A subject
 
@@ -49,4 +67,4 @@ A name, the interface its operations speak (`meng.world@0.1`), a catalog (`<prod
 
 ## 5. What is held (the cases)
 
-Twelve properties, each a case or two in [meng.agent.cts](modules/cts/README.md): one source (the catalog is complete and stable), transactional (a preview leaves it, an undo returns), deterministic, output traced to its source, the actor recorded, authority first, reading pure (and within a budget), structured errors and causes explained, a guide that runs, every error with a way out, what was asked a fact, found by intent. A case needing a capability the subject does not have is *unsupported*: never a pass.
+Twelve properties, each a case or two in [meng.agent.cts](modules/cts/README.md): one source (the catalog is complete and stable), transactional (a preview leaves it, an undo returns), deterministic, output traced to its source, the actor recorded, authority first, reading pure (and within a budget), structured errors and causes explained, a guide that runs, every error with a way out, what was asked a fact, found by intent. A case needing a capability the subject does not have is *unsupported*: never a pass. A designed subject is also held to `meng.agent.design@1` (`declare_design`): the tree whole and by pages, every value of its type, every write its catalog's, a write and its inverse leaving its sources byte for byte, spans within the length, the same moment drawn the same, a pixel traced to its node, the facets read only as a reading is allowed. The suite carries a sample designed subject (`Poster`) to run it and to develop clients against.
