@@ -53,22 +53,22 @@ mcpplibs.cmdline = { version = "0.7.0", features = ["agent-skills"] }
 nlohmann.json = "3.12.0"
 
 [feature-deps.documents]
-mlibs.ts = { git = "https://github.com/meng-engine/mlibs", rev = "520892493aeafb232c926fd48020f79c12c6b4a3" }
+mlibs.ts = { git = "https://github.com/meng-engine/mlibs", rev = "79b79ecb01088c548707099871c629c35142f268" }
 
 [feature-deps.code]
-mlibs.xdef.tool = { git = "https://github.com/meng-engine/mlibs", rev = "520892493aeafb232c926fd48020f79c12c6b4a3" }
+mlibs.xdef.tool = { git = "https://github.com/meng-engine/mlibs", rev = "79b79ecb01088c548707099871c629c35142f268" }
 
 # A session with a workspace's authority over the network (meng.agent.remote): a WebSocket whose
 # messages are a Noise XX channel keyed by Ed25519 identities; invitations, signed requests, revocation
 # (the plan's MK3, MK4).
 [feature-deps.remote]
-mlibs.http = { git = "https://github.com/meng-engine/mlibs", rev = "520892493aeafb232c926fd48020f79c12c6b4a3" }
-mlibs.crypto = { git = "https://github.com/meng-engine/mlibs", rev = "520892493aeafb232c926fd48020f79c12c6b4a3", features = ["noise"] }
+mlibs.http = { git = "https://github.com/meng-engine/mlibs", rev = "79b79ecb01088c548707099871c629c35142f268" }
+mlibs.crypto = { git = "https://github.com/meng-engine/mlibs", rev = "79b79ecb01088c548707099871c629c35142f268", features = ["noise"] }
 
 [dependencies]
-mlibs.utils = { git = "https://github.com/meng-engine/mlibs", rev = "520892493aeafb232c926fd48020f79c12c6b4a3" }
-mlibs.json = { git = "https://github.com/meng-engine/mlibs", rev = "520892493aeafb232c926fd48020f79c12c6b4a3" }
-mlibs.xdef = { git = "https://github.com/meng-engine/mlibs", rev = "520892493aeafb232c926fd48020f79c12c6b4a3" }  # requests@1's head (:work)
+mlibs.utils = { git = "https://github.com/meng-engine/mlibs", rev = "79b79ecb01088c548707099871c629c35142f268" }
+mlibs.json = { git = "https://github.com/meng-engine/mlibs", rev = "79b79ecb01088c548707099871c629c35142f268" }
+mlibs.xdef = { git = "https://github.com/meng-engine/mlibs", rev = "79b79ecb01088c548707099871c629c35142f268" }  # requests@1's head (:work)
 # Authority: every request of a subject is decided there first (openas).
 meng.agent.control = { path = "modules/control" }
 openlifa.openas = "0.2.8"
