@@ -21,8 +21,8 @@ sources = ["src/*.cppm", "src/*.cpp"]
 
 [dependencies]
 openlifa.openas = "0.2.8"
-mlibs.utils = { git = "https://github.com/meng-engine/mlibs", rev = "3c6c4ea5a2a91853e7a11f403dd7262cf0dbd96a" }
-mlibs.json = { git = "https://github.com/meng-engine/mlibs", rev = "3c6c4ea5a2a91853e7a11f403dd7262cf0dbd96a" }  # policy@1's snapshot
+mlibs.utils = { git = "https://github.com/meng-engine/mlibs", rev = "6bf546f2a20e7556631d6d781df2edf2f42ca700" }
+mlibs.json = { git = "https://github.com/meng-engine/mlibs", rev = "6bf546f2a20e7556631d6d781df2edf2f42ca700" }  # policy@1's snapshot
 
 # The declared data this package owns (mlibs.xdef registry, D-209): the levels of what agents may do.
 [package.metadata.openmui.xdef]
