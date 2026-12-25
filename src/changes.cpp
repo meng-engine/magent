@@ -19,6 +19,20 @@ namespace {
 bool in_place(std::string_view inner, std::string_view outer) noexcept { return outer.empty() || within(inner, outer); }
 }  // namespace
 
+void Changes::begin(std::string_view actor) { ++under_way_[std::string(actor)].writes; }
+void Changes::end(std::string_view actor) {
+    const auto found = under_way_.find(actor);
+    if (found == under_way_.end() || --found->second.writes > 0) return;
+    // Taken out first: what waited may write itself.
+    const auto waiting = std::move(found->second.waiting);
+    under_way_.erase(found);
+    for (const auto& then : waiting) then();
+}
+void Changes::when_settled(std::string_view actor, std::function<void()> then) {
+    if (const auto found = under_way_.find(actor); found != under_way_.end()) return found->second.waiting.push_back(std::move(then));
+    then();
+}
+
 std::uint64_t Changes::publish(std::vector<Delta> batch) {
     if (batch.empty()) return 0;
     // A property set twice in one safe point is one change: its last value (and the first's place).
@@ -34,10 +48,25 @@ std::uint64_t Changes::publish(std::vector<Delta> batch) {
     for (Delta& delta : merged) {
         delta.cursor = ++last_;
         delta.batch = number;
-        kept_.push_back(std::move(delta));
+        kept_.push_back(delta);
         if (kept_.size() > capacity_) kept_.pop_front();
     }
+    tell(merged);
     return number;
+}
+
+void Changes::tell(std::span<const Delta> batch) {
+    std::erase_if(told_, [](const auto& one) { return one.expired(); });
+    // (A copy: one told may let go, or ask to be told.)
+    for (const auto& one : std::vector(told_))
+        if (const auto told = one.lock()) (*told)(batch);
+}
+void Changes::held(std::span<const Delta> batch) { tell(batch); }
+
+std::shared_ptr<void> Changes::on_change(Told told) {
+    auto held = std::make_shared<Told>(std::move(told));
+    told_.push_back(held);
+    return held;
 }
 
 std::vector<Delta> Changes::read(const Asked& asked) const {
@@ -56,13 +85,16 @@ bool Changes::kept_since(std::uint64_t since) const noexcept { return since >= l
 
 std::vector<Delta> Changes::last_of(std::string_view actor) const {
     for (auto delta = kept_.rbegin(); delta != kept_.rend(); ++delta) {
-        if (openas::short_form(delta->actor) != actor || delta->undone || reverting_.contains(delta->batch)) continue;
-        std::vector<Delta> out;
-        for (const Delta& each : kept_)
-            if (each.batch == delta->batch) out.push_back(each);
-        return out;
+        if (openas::short_form(delta->actor) == actor && !delta->undone && !reverting_.contains(delta->batch)) return of_batch(delta->batch);
     }
     return {};
+}
+
+std::vector<Delta> Changes::of_batch(std::uint64_t batch) const {
+    std::vector<Delta> out;
+    for (const Delta& each : kept_)
+        if (each.batch == batch) out.push_back(each);
+    return out;
 }
 
 std::optional<Delta> Changes::since_by_other(std::uint64_t batch, std::string_view actor) const {
@@ -87,7 +119,23 @@ void Changes::mark_undone(std::uint64_t batch) {
         if (delta.batch == batch) delta.undone = true;
 }
 
-void Changes::mark_reverting(std::uint64_t batch) { reverting_.insert(batch); }
+void Changes::mark_reverting(std::uint64_t batch, std::uint64_t taken) { reverting_.emplace(batch, taken); }
+
+Changes::TakenBack Changes::last_taken_back(std::string_view actor) const {
+    TakenBack out;
+    std::uint64_t taken = 0, seen = 0;
+    for (auto delta = kept_.rbegin(); delta != kept_.rend(); ++delta) {
+        if (openas::short_form(delta->actor) != actor || delta->batch == seen) continue;
+        seen = delta->batch;
+        const auto reverting = reverting_.find(seen);
+        if (reverting == reverting_.end() ? redone_.contains(seen) : delta->undone || reverting->second == 0) continue;
+        if (reverting == reverting_.end() || (taken != 0 && reverting->second != taken)) break;
+        taken = reverting->second;
+        out.by.push_back(of_batch(seen));
+    }
+    if (taken != 0) out.changes = of_batch(taken);
+    return out;
+}
 
 void Changes::open(const std::shared_ptr<Pending>& pending) {
     std::erase_if(open_, [](const std::weak_ptr<Pending>& one) { return one.expired(); });

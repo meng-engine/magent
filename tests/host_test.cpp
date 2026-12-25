@@ -139,10 +139,16 @@ static UTest cases{"agent.host", [] {
         std::ostringstream own_out;
         const std::array own{std::string_view("add"), std::string_view("4")};
         expect(eq(agent::command_line(session, own, own_out, errors, {.product = "counter"}), 0) && own_out.str().contains(R"("count":7)")) << own_out.str();
-        // A switch the operation does not take, then a word: the word is still its parameter.
-        std::ostringstream switched;
-        const std::array mixed{std::string_view("counter.add"), std::string_view("--quiet"), std::string_view("2")};
-        expect(eq(agent::command_line(session, mixed, switched, errors), 0) && switched.str().contains(R"("count":9)")) << switched.str();
+        // An option the operation does not take is refused, not read as a switch with a word after it: the ones it
+        // takes are said, the one meant first.
+        std::ostringstream refused, switched;
+        for (const std::string_view strange : {"--quiet", "--dry", "--bx", "--json"}) {
+            const std::array mixed{std::string_view("counter.add"), strange, std::string_view("2")};
+            expect(eq(agent::command_line(session, mixed, switched, refused), 2) && counter.count == 7) << switched.str();
+        }
+        expect(refused.str().contains("takes no --quiet: it takes --by, --dry_run") && refused.str().contains("--dry (--dry_run?)") && refused.str().contains("--bx (--by?)") && refused.str().contains("takes no --json: its answer is JSON already")) << refused.str();
+        const std::array two{std::string_view("counter.add"), std::string_view("--intent"), std::string_view("two more"), std::string_view("2")};
+        expect(eq(agent::command_line(session, two, switched, errors), 0) && switched.str().contains(R"("count":9)")) << switched.str();
         // As a person types it: `--dry-run` is the catalog's dry_run; who asks (`--actor`) takes its value, as any
         // request's own member does, and the word after it is still the operation's.
         std::ostringstream typed;
@@ -209,6 +215,10 @@ static UTest cases{"agent.host", [] {
         expect(ran({"nothing", "--agent-skill-doc"}, code).contains("no command `nothing`") && eq(code, 2));
         // An operation's --help is still it described whole, as records.
         expect(ran({"add", "--help"}, code).contains(R"("name":"counter.add")") && eq(code, 0));
+        // A group's help, asked for by its name alone and as a command's is.
+        std::ostringstream group, group_asked, unsaid;
+        expect(eq(agent::command_line(session, words({"counter"}), group, unsaid, {.program = "lab"}), 0) && group.str().contains("Adds to the count")) << group.str() << unsaid.str();
+        expect(eq(agent::command_line(session, words({"counter", "--help"}), group_asked, unsaid, {.program = "lab"}), 0) && eq(group_asked.str(), group.str())) << group_asked.str() << unsaid.str();
         // The tree and the sheets agree, by cmdline's own check: each command a sheet, each command line in one parses.
         const std::string agreed = ran({"--agent-skill-check"}, code);
         expect(eq(code, 0) && agreed.empty()) << agreed;
@@ -248,6 +258,23 @@ static UTest cases{"agent.host", [] {
         expect(!listed.contains("gauge_read") && listed.contains("counter_read")) << listed;
         const std::string agreed = ran({"--agent-skill-check"}, code);
         expect(eq(code, 0) && agreed.empty()) << "the carried commands parse under their mount: " << agreed;
+    };
+
+    "the root's sheet is an index in the words the command is typed with: the first task whole, the next a line, a command its first clause"_test = [] {
+        static constexpr std::array<control::Parameter, 1> parameters{{{"unit", "string", "", true}}};
+        static constexpr std::array<control::CatalogEntry, 1> meter{{
+            {{"meter.read", openas::Effect::read, false}, "A reading of the meter: its value, its unit and when it was taken", parameters, "json", control::Cost::instant, "", false},
+        }};
+        static constexpr std::array<std::string_view, 1> steps{R"({"op":"meter.read","unit":"bar"})"};
+        static constexpr std::array<control::Task, 2> tasks{{{"read", "Read it", steps, "All there is to know of reading."}, {"read-again", "Read it again", steps, "More of the same."}}};
+        agent::CatalogSubject held("meter", "example.meter@1", meter, {"A meter.", tasks});
+        agent::SubjectSession session({&held}, {.command_line = true});
+        std::ostringstream out, errors;
+        expect(eq(agent::command_line(session, words({"--agent-skill-doc"}), out, errors, {.program = "lab meter"}), 0)) << errors.str();
+        const std::string sheet = out.str();
+        expect(sheet.starts_with("# lab meter\n") && sheet.contains("`lab meter subjects`") && sheet.contains("lab meter meter read --unit bar\n") && sheet.contains("`lab meter describe --task <name>`")) << sheet;
+        expect(sheet.contains("All there is to know") && sheet.contains("- `read-again` — Read it again") && !sheet.contains("More of the same")) << sheet;
+        expect(sheet.contains("- `lab meter meter read` — A reading of the meter\n")) << sheet;
     };
 
     "a sheet whose command line the tree does not take is a problem the check names"_test = [] {

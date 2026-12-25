@@ -3,6 +3,7 @@ module meng.agent.cts;
 import std;
 import openas;
 import meng.agent.control;
+import mlibs.hash;
 import mlibs.json;
 
 namespace meng::agent::cts {
@@ -11,6 +12,9 @@ namespace {
 
 using mlibs::cts::Check;
 using mlibs::cts::Level;
+
+// What an agent that knows nothing reads of a subject before it can do anything (`describe`): a page, not a manual.
+constexpr std::size_t first_reading = 8192;
 
 // What a session answered to one request.
 struct Answered {
@@ -277,6 +281,13 @@ void guide_runs(const Probe& probe, Check& check) {
             check.that(data["about"].text() == guide.about, "`describe` says what it is");
             check.equal(data["tasks"].size(), guide.tasks.size(), "`describe` gives the tasks to begin with");
         }
+        // The first reading is short whatever the catalog holds, and what it leaves out is one request away.
+        check.that(described.data_bytes <= first_reading, std::format("`describe` is a first reading: {} bytes of at most {}", described.data_bytes, first_reading));
+        check.evidence("describe bytes", std::to_string(described.data_bytes));
+        for (const meng::agent::control::Task& task : guide.tasks) {
+            const Answered whole = ask(session, std::format(R"({{"op":"describe","task":"{}","subject":"{}"}})", task.name, subject->name()));
+            check.that(whole.exit == 0 && (task.doc.empty() || whole.data.contains("\"doc\":")), std::format("task `{}` is told whole when it is asked for", task.name));
+        }
     }
     std::size_t steps = 0;
     for (const meng::agent::control::Task& task : guide.tasks) {
@@ -499,6 +510,78 @@ struct Entry {
     void (*body)(const Probe&, Check&);
 };
 
+// Where participants are (D-419): one points and selects and another reads it; a person's place is theirs until they
+// agree; nothing of it touches the subject; and in a designed subject a request that names an address moves its
+// asker's pointer there.
+void presence_told(const Probe& probe, Check& check) {
+    const auto subject = probe.make();
+    const auto book = std::make_shared<Presence>();
+    SubjectSession mine({subject.get()}, {.actor = {openas::Kind::agent, std::string(actor_id), {}}, .presence = book});
+    SubjectSession other({subject.get()}, {.actor = {openas::Kind::agent, "contract-cts-other", {}}, .presence = book});
+    const std::uint64_t before = subject->state_hash();
+    const std::string named = json_text(subject->name());
+    check.that(ask(mine, std::format(R"({{"op":"point","subject":{},"at":"contract/thing","place":[1,2]}})", named)).exit == 0, "a participant points");
+    check.that(ask(mine, std::format(R"({{"op":"select","subject":{},"at":["contract/chosen"]}})", named)).exit == 0, "and selects");
+    const Answered seen = ask(other, R"({"op":"presence"})");
+    check.that(seen.exit == 0 && seen.data.contains(actor_id) && seen.data.contains("contract/thing") && seen.data.contains("contract/chosen"),
+               "another reads where it points and what it has selected");
+    book->point("person:contract-cts-person", Pointed{.target = {std::string(subject->name()), "contract/theirs"}, .place = {}, .time = {}, .doing = {}}, 1);
+    const Answered unasked = ask(other, R"({"op":"presence"})");
+    check.that(!unasked.data.contains("contract/theirs") && unasked.data.contains("\"withheld\":1"), "a person's place is not told unasked, and that it is withheld is said");
+    const Answered named_them = ask(other, R"({"op":"presence","of":"person:contract-cts-person"})");
+    check.equal(named_them.code, std::string(openas::error_code::needs_answer), "asked for by name it needs their answer");
+    check.that(!named_them.next.empty() && named_them.next_whole, "with a way on");
+    const Answered agreed = ask(other, R"({"op":"presence","of":"person:contract-cts-person","answer":"yes"})");
+    check.that(agreed.exit == 0 && agreed.data.contains("contract/theirs"), "once they agree it is told");
+    check.equal(hex(subject->state_hash()), hex(before), "pointing and selecting touch nothing of the subject");
+    if (!subject->design()) return;
+    const Answered tree = ask(mine, std::format(R"({{"op":"tree","subject":{}}})", named));
+    std::string first;
+    if (auto parsed = mlibs::json::Document::parse(tree.data, "record"); parsed && parsed->root()["data"]["nodes"].size() > 0)
+        first = parsed->root()["data"]["nodes"][0]["address"].text().value_or("");
+    if (!check.that(!first.empty(), "a designed subject's tree gives a node to read")) return;
+    check.that(ask(mine, std::format(R"({{"op":"props","subject":{},"at":{}}})", named, json_text(first))).exit == 0, "a node is read");
+    const Participant* moved = book->of(std::format("agent:{}", actor_id));
+    check.that(moved && moved->pointer && moved->pointer->target.at == first && moved->pointer->doing == "props",
+               "the request that named an address moved its asker's pointer there");
+}
+
+// Who asks is the request's `actor` (D-419): the one named on a connection is the one that selects, and whose a
+// transaction is; a person is not named over an agent's connection.
+void actor_asked(const Probe& probe, Check& check) {
+    const auto subject = probe.make();
+    const auto book = std::make_shared<Presence>();
+    SubjectSession session({subject.get()}, {.actor = {openas::Kind::agent, std::string(actor_id), {}}, .presence = book});
+    const std::string named = json_text(subject->name());
+    const auto selects = [&](std::string_view actor) {
+        return ask(session, std::format(R"({{"op":"select","actor":{},"subject":{},"at":"contract/chosen"}})", json_text(actor), named));
+    };
+    check.that(selects("agent:contract-cts-named").exit == 0, "a request names who asks");
+    const Participant* one = book->of("agent:contract-cts-named");
+    check.that(one && one->selection.size() == 1 && !book->of(std::format("agent:{}", actor_id)), "and what it says is that one's");
+    const Answered posed = selects("person:contract-cts-person");
+    check.equal(posed.code, std::string(openas::error_code::refused), "a person is not named over an agent's connection");
+    check.that(!book->of("person:contract-cts-person"), "nothing is said as them");
+    check.that(!posed.next.empty() && posed.next_whole, "with a way on");
+    check.that(ask(session, R"({"op":"begin","actor":"agent:contract-cts-named"})").exit == 0, "a transaction is begun by who asks");
+    check.equal(ask(session, R"({"op":"commit"})").code, std::string(openas::error_code::not_found), "another does not end it");
+    check.that(ask(session, R"({"op":"discard","actor":"agent:contract-cts-named"})").exit == 0, "its own does");
+    // A name never raises: over a connection held to observing, a change asked in another's name does not run.
+    if (!subject->capabilities().control || probe.change.empty()) return;
+    const auto held = probe.make();
+    const auto* changing = entry_of(*held, operation_of(probe.change));
+    if (!changing || changing->operation.effect == openas::Effect::read) return;
+    const auto levels = std::make_shared<meng::agent::control::Levels>();
+    levels->agents.emplace(std::format("agent:{}", actor_id), meng::agent::control::Level::observe);
+    SubjectSession narrowed({held.get()}, {.access = std::make_shared<meng::agent::control::Access>(meng::agent::control::Policy{}),
+                                           .actor = {openas::Kind::agent, std::string(actor_id), {}},
+                                           .levels = levels});
+    const std::uint64_t before = held->state_hash();
+    const Answered raised = ask(narrowed, std::format(R"({{"actor":"agent:contract-cts-named",{})", std::string_view(probe.change).substr(probe.change.find('{') + 1)));
+    check.equal(raised.code, std::string(openas::error_code::refused), "a name never raises: what this connection may not do is refused under another's name");
+    check.equal(hex(held->state_hash()), hex(before), "and nothing ran");
+}
+
 // The eight properties and the norms over them (D-186: 9 it guides itself, 10 every error carries a way out, 11 what was asked is a fact, 12 found by intent), as cases.
 const std::vector<Entry>& entries() {
     static const std::vector<Entry> all{
@@ -530,6 +613,9 @@ const std::vector<Entry>& entries() {
         {"agent.log.fact", Level::semantic, {}, log_fact},
         // 12 what it can do is found by intent.
         {"agent.find.own", Level::semantic, {}, find_own},
+        // 13 where participants are (D-419).
+        {"agent.presence.told", Level::semantic, {}, presence_told},
+        {"agent.actor.asked", Level::semantic, {}, actor_asked},
     };
     return all;
 }
@@ -625,6 +711,20 @@ void declare_sources(const SourcesProbe& probe, mlibs::cts::Against who, std::so
                                      check.that(!applied.has_value() && !applied.error().empty(), "it is refused, saying why");
                                      check.that(sources->texts() == before, "nothing of the texts changed");
                                      check.equal(sources->state(), state, "nor what runs");
+                                 }},
+                                at);
+            mlibs::cts::declare({.id = "sources.files", .contract = std::string(of), .level = Level::exact, .body = [&probe](Check& check) {
+                                     const auto sources = probe.make();
+                                     const auto files = sources->files();
+                                     check.that(files == sources->files(), "the files its texts name, the same twice");
+                                     for (const auto& [name, hash] : files) {
+                                         const auto bytes = sources->file_bytes(name);
+                                         if (!check.that(bytes.has_value(), bytes ? std::format("`{}` is read", name) : bytes.error())) continue;
+                                         check.equal("sha256:" + mlibs::hash::sha256_hex(*bytes), hash, std::format("`{}` is the bytes it is said to be", name));
+                                     }
+                                     check.that(!sources->file_bytes("no-such-file").has_value(), "one its texts do not name is not given");
+                                     for (const char* outside : {"../outside.bin", "/outside.bin", ".hidden/outside.bin"})
+                                         check.that(!sources->bring_file(outside, "x").has_value(), std::format("`{}` is not kept", outside));
                                  }},
                                 at);
             mlibs::cts::declare({.id = "sources.deterministic", .contract = std::string(of), .level = Level::exact, .body = [&probe, with](Check& check) {

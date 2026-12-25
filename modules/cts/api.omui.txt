@@ -33,8 +33,19 @@ namespace meng::agent::cts {
     std::string picture;
     double x = 0, y = 0, time = 0;
     std::string drawn;
+    std::string world;
   };
   void declare_design(const DesignProbe& probe, mlibs::cts::Against who = {…}, std::source_location at = std::source_location::current());
+  inline constexpr std::string_view participant_contract = "meng.agent.participant@1";
+  struct ParticipantProbe {
+    std::function<std::unique_ptr<Subject>()> make;
+    std::string start, lockstep;
+    std::string player, npc;
+    std::string act, observe, step;
+    std::string developer, write;
+    std::string replay;
+  };
+  void declare_participant(const ParticipantProbe& probe, mlibs::cts::Against who = {…}, std::source_location at = std::source_location::current());
   class Poster final : public DesignSubject {
     Poster();
     ~Poster() override;
@@ -56,7 +67,10 @@ namespace meng::agent::cts {
     [[nodiscard]] std::vector<std::string> formats() const override;
     [[nodiscard]] std::expected<Picture, std::string> preview(const PreviewAsk& ask) override;
     [[nodiscard]] std::expected<std::vector<std::string>, std::string> at(std::string_view of, double x, double y, double time) override;
+    [[nodiscard]] std::expected<std::vector<DesignBox>, std::string> boxes(std::string_view of, double time) override;
     [[nodiscard]] std::optional<Place> place_of(const Request& request) const override;
+    [[nodiscard]] std::expected<std::unique_ptr<Design>, std::string> version(const std::map<std::string, std::string>& texts) override;
+    [[nodiscard]] std::expected<std::vector<DesignAsset>, std::string> assets() override;
     [[nodiscard]] std::string text() const;
     [[nodiscard]] static DesignProbe probe();
     struct State;
