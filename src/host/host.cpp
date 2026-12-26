@@ -2,6 +2,7 @@ module meng.agent;
 
 import std;
 import mlibs.json;
+import mlibs.names;
 import mcpplibs.cmdline;
 import mcpplibs.cmdline.agent_skills;
 
@@ -40,12 +41,40 @@ struct Tool {
 
 constexpr std::string_view session_tools[][3] = {
     {"subjects", "Who is here: each subject, what it can do, and how to begin", R"({"type":"object","properties":{}})"},
-    {"describe", "What a subject is, the tasks to begin with and its operations briefly; or one operation whole (its parameters, cost, undo, examples)",
-     R"({"type":"object","properties":{"subject":{"type":"string"},"operation":{"type":"string","description":"an operation's whole name"},"detail":{"type":"string","enum":["full"]}}})"},
+    {"describe", "What a subject is, the tasks to begin with and its operations briefly; or one task or one operation whole (its parameters, cost, undo, examples)",
+     R"({"type":"object","properties":{"subject":{"type":"string"},"task":{"type":"string","description":"a task's name: how it is done"},"operation":{"type":"string","description":"an operation's whole name"},"detail":{"type":"string","enum":["full"]}}})"},
     {"find", "What answers an intent, in words, across the subjects: operations, tasks and content, each with requests to send",
      R"({"type":"object","properties":{"q":{"type":"string"},"limit":{"type":"integer"}},"required":["q"]})"},
     {"log", "What was asked here, as facts: every change, and every request that failed and why",
-     R"({"type":"object","properties":{"since":{"type":"integer"},"subject":{"type":"string"},"failed":{"type":"boolean"},"limit":{"type":"integer"}}})"},
+     R"({"type":"object","properties":{"since":{"type":"integer"},"subject":{"type":"string"},"of":{"type":"string","description":"whose record alone, as openas writes an actor"},"failed":{"type":"boolean"},"limit":{"type":"integer"}}})"},
+    {"chain", "The book of facts as a hash chain: its head (signed where an authority signs it), its links from a place, or whether the book is as its chain says",
+     R"({"type":"object","properties":{"verify":{"type":"boolean"},"from":{"type":"integer"},"limit":{"type":"integer"}}})"},
+    {"changes", "What changed, by address, after a cursor: the same sequence for every reader, resumed from its cursor; with `duties`, a role's review duties alone",
+     R"({"type":"object","properties":{"since":{"type":"integer"},"subject":{"type":"string"},"at":{"type":"string"},"limit":{"type":"integer"},"duties":{"type":"boolean"}}})"},
+    {"role", "The role this participant has here (role@1): what it is for, the most it works at, the subjects it asks and those it reviews", R"({"type":"object","properties":{}})"},
+    {"undo", "Take back your own last change, unless another changed the same place since", R"({"type":"object","properties":{}})"},
+    {"claim", "Hold a place while you work on it (others' writes there wait), or list who holds what",
+     R"({"type":"object","properties":{"subject":{"type":"string"},"at":{"type":"string"},"property":{"type":"string"},"intent":{"type":"string"},"seconds":{"type":"number"},"list":{"type":"boolean"}}})"},
+    {"release", "Let go of a place you hold", R"({"type":"object","properties":{"subject":{"type":"string"},"at":{"type":"string"},"property":{"type":"string"}}})"},
+    {"seats", "The seats a running subject offers (an entity, a player's slot), what each shows and who sits in it",
+     R"({"type":"object","properties":{"subject":{"type":"string"}},"required":["subject"]})"},
+    {"sit", "Sit in a seat of a running subject and play from it, held to its tier, renewed by sitting again",
+     R"({"type":"object","properties":{"subject":{"type":"string"},"at":{"type":"string"},"intent":{"type":"string"},"seconds":{"type":"number"}},"required":["subject","at"]})"},
+    {"leave", "Stand up from a seat you sit in", R"({"type":"object","properties":{"subject":{"type":"string"},"at":{"type":"string"}},"required":["subject","at"]})"},
+    {"begin", "Begin a transaction: your changes apply as they come and are committed as one edit (or discarded, leaving nothing)", R"({"type":"object","properties":{}})"},
+    {"commit", "Commit your transaction: one edit in the history", R"({"type":"object","properties":{}})"},
+    {"discard", "Drop your transaction: its changes taken back", R"({"type":"object","properties":{}})"},
+    {"approvals", "Requests waiting for a person's answer: yours, or all for a person", R"({"type":"object","properties":{"approval":{"type":"integer"},"waiting":{"type":"boolean"}}})"},
+    {"review", "A person marks what agents changed as looked at: a batch, or everything under an address",
+     R"({"type":"object","properties":{"batch":{"type":"integer"},"subject":{"type":"string"},"at":{"type":"string"}}})"},
+    {"annotate", "A remark on a place (a subject, a node's address, a property), or a reply to a thread (`id`): content others read, not an instruction",
+     R"({"type":"object","properties":{"subject":{"type":"string"},"at":{"type":"string"},"property":{"type":"string"},"id":{"type":"integer"},"text":{"type":"string"}},"required":["text"]})"},
+    {"annotations", "The threads of remarks on places, each with who wrote what: of a subject, under an address, the open ones alone",
+     R"({"type":"object","properties":{"subject":{"type":"string"},"at":{"type":"string"},"open":{"type":"boolean"}}})"},
+    {"resolve", "A person's review closes a thread of remarks (or, `open`, opens it again)",
+     R"({"type":"object","properties":{"id":{"type":"integer"},"open":{"type":"boolean"}},"required":["id"]})"},
+    {"approve", "A person's answer to an approval: yes or no, once, for the session or always",
+     R"({"type":"object","properties":{"approval":{"type":"integer"},"answer":{"type":"string","enum":["yes","no"]},"scope":{"type":"string","enum":["once","session","always"]}}})"},
 };
 
 // The first data record's `data` of an answer.
@@ -70,8 +99,11 @@ std::vector<Tool> tools_of(Session& session) {
             Tool tool{operation["name"].text().value_or(""), operation["summary"].text().value_or(""), R"({"type":"object"})", operation["effect"].text() == "read"};
             if (tool.operation.empty() || operation["terminal"].boolean().value_or(false)) continue;  // a person's command line's
             if (full)
-                for (const json::Node& listed : full->root()["tools"].items())
-                    if (listed["name"].text() == tool.operation && listed["inputSchema"].is_object()) tool.schema = listed["inputSchema"].dump();
+                for (const json::Node& listed : full->root()["tools"].items()) {
+                    if (listed["name"].text() != tool.operation) continue;
+                    if (listed["inputSchema"].is_object()) tool.schema = listed["inputSchema"].dump();
+                    if (auto summary = listed["description"].text()) tool.description = std::move(*summary);  // whole: a client lists its tools once
+                }
             tools.push_back(std::move(tool));
         }
     }
@@ -169,21 +201,44 @@ Answered answer_to(Session& session, std::string_view request, std::chrono::mill
     return std::move(*answered);
 }
 
+namespace {
+
+// What any request may carry beside its operation's parameters (openas §6): who asks and why, a person's answer and
+// what it answers, the review mark a change is made for. Each takes a value.
+constexpr std::array<std::string_view, 6> request_words{"actor", "answer", "approval", "because", "intent", "mark"};
+
+using Parameters = std::vector<std::pair<std::string, bool>>;  // name, a switch
+
+// Why an option is none of an operation's: its name read as another, its value would become a parameter's.
+std::string no_option(std::string_view operation, std::string_view name, const Parameters& parameters) {
+    std::string takes, meant;
+    std::size_t least = 3;
+    for (const auto& [each, is_switch] : parameters) {
+        takes += std::format("{}--{}", takes.empty() ? "" : ", ", each);
+        const std::size_t apart = each.starts_with(name) ? 0 : mlibs::names::distance(each, name);
+        if (apart < least) least = apart, meant = std::format(" (--{}?)", each);
+    }
+    // (A habit from other command lines: said what the answer is, so that nobody looks for another switch.)
+    if (name == "json") return std::format("`{}` takes no --json: its answer is JSON already, a record a line", operation);
+    return std::format("`{}` takes no --{}{}: it takes {}", operation, name, meant, takes.empty() ? std::string("none") : takes);
+}
+
+}  // namespace
+
 // An operation's words as its catalog has them, the session describing it: a word without a name is its next
 // parameter not named otherwise, in the catalog's order, the ones it needs first (`document.check rise.json` is
 // --file rise.json; more words than parameters go to the last: `effect.check a.json b.json`); `--name` is a switch
-// when the parameter is one (bool) or the operation has no such parameter, and takes the next word as its value
-// only when it is a parameter of another type (`--json bad`: a switch, then a word); `name=value` names a parameter
-// as `--name value` does. An operation the session does
-// not know keeps only its name, so that its answer is the session's: not found, and the nearest names.
-std::vector<std::string> named_in_order(Session& session, std::span<const std::string_view> arguments) {
+// when the parameter is one (bool), else takes the next word as its value; `name=value` names a parameter as
+// `--name value` does. An option the operation does not take is no request: why. An operation the session does not
+// know keeps only its name, so that its answer is the session's: not found, and the nearest names.
+std::expected<std::vector<std::string>, std::string> named_in_order(Session& session, std::span<const std::string_view> arguments) {
     std::vector<std::string> out(arguments.begin(), arguments.end());
     const std::string_view op = arguments.front();
-    constexpr std::array own{"subjects", "help", "describe", "find", "log", "--request", "--help", "-h"};
+    constexpr std::array own{"subjects", "help", "describe", "find", "log", "chain", "--request", "--help", "-h"};
     if (arguments.size() == 1 || std::ranges::contains(own, op)) return out;
     const auto described = data_of(answer_to(session, std::format(R"({{"op":"describe","operation":{}}})", json_text(op))));
-    if (!described || !described->root()["parameters"].is_array()) return {std::string(op)};
-    std::vector<std::pair<std::string, bool>> parameters;  // name, a switch
+    if (!described || !described->root()["parameters"].is_array()) return std::vector{std::string(op)};
+    Parameters parameters;
     for (const bool optional : {false, true})
         for (const json::Node& parameter : described->root()["parameters"].items())
             if (parameter["optional"].boolean().value_or(false) == optional)
@@ -217,14 +272,14 @@ std::vector<std::string> named_in_order(Session& session, std::span<const std::s
             std::ranges::replace(underscored, '-', '_');
             if (parameter(underscored) != parameters.end()) name = std::move(underscored);
         }
+        const auto found = parameter(name);
+        if (found == parameters.end() && !std::ranges::contains(request_words, name)) return std::unexpected(no_option(op, name, parameters));
         given.push_back(name);
         named.push_back("--" + name + (equals == std::string_view::npos ? std::string() : std::string(argument.substr(equals))));
         if (equals != std::string_view::npos) continue;
-        const auto found = parameter(name);
-        // Who asks and a person's answer are the request's own (openas's envelope), every operation's: they take a value.
         // A switch is true alone, or the true or false written after it (`--bounds false`).
         const bool truth_follows = at + 1 < arguments.size() && (arguments[at + 1] == "true" || arguments[at + 1] == "false");
-        const bool takes_value = found != parameters.end() ? !found->second || truth_follows : name == "actor" || name == "answer";
+        const bool takes_value = found == parameters.end() || !found->second || truth_follows;
         if (takes_value && at + 1 < arguments.size() && !arguments[at + 1].starts_with("--")) named.emplace_back(arguments[++at]);
         else named.back() += "=true";
     }
@@ -240,9 +295,7 @@ std::vector<std::string> named_in_order(Session& session, std::span<const std::s
 namespace {
 
 namespace cmd = mcpplibs::cmdline;
-constexpr std::array own_words{"subjects", "help", "describe", "find", "log"};
-// What any request may carry beside its operation's parameters: who asks, and a person's answer.
-constexpr std::array<std::string_view, 2> request_words{"actor", "answer"};
+constexpr std::array own_words{"subjects", "help", "describe", "find", "log", "chain"};
 
 // What the command tree is made of, read from the session as an agent reads it (`subjects`, then `describe`).
 struct Known {
@@ -300,7 +353,7 @@ std::string short_of(std::string_view name, const CommandLine& how) {
     if (!how.product.empty() && name.starts_with(how.product + ".")) return std::string(name.substr(how.product.size() + 1));
     return std::string(name);
 }
-std::string program_of(const CommandLine& how) { return how.product.empty() ? std::string("tool") : how.product; }
+std::string program_of(const CommandLine& how) { return !how.program.empty() ? how.program : how.product.empty() ? std::string("tool") : how.product; }
 
 // A carried subject's command with the operation in it: "mstudio agent <operation> <app>" for ui.capture.
 std::string through_of(std::string_view pattern, std::string_view operation) {
@@ -336,7 +389,10 @@ struct Branch {
     std::vector<Branch> under;
     std::vector<Known::Parameter> options;
     enum class Words { none, in_order, passed_on } words = Words::none;
+    bool hidden = false;  // runs, and is not in the help's list
 };
+// The session's words a reader begins with: the first of `session_tools` (subjects, describe, find, log).
+constexpr std::size_t begun_with = 4;
 cmd::App app_of(Branch branch) {
     cmd::App app(branch.name);
     if (!branch.summary.empty()) (void)app.description(branch.summary);
@@ -354,6 +410,7 @@ cmd::App app_of(Branch branch) {
     if (branch.words == Branch::Words::in_order) (void)app.arg(cmd::Arg("words").help("its parameters in order").repeatable());
     if (branch.words == Branch::Words::passed_on) (void)app.arg(cmd::Arg("words").help("passed on as they are").trailing().repeatable());
     for (Branch& each : branch.under) (void)app.subcommand(app_of(std::move(each)));
+    if (branch.hidden) (void)app.hidden();
     return app;
 }
 cmd::App tree_of(const Known& known, const CommandLine& how) {
@@ -379,11 +436,18 @@ cmd::App tree_of(const Known& known, const CommandLine& how) {
     }
     for (const Mount& mount : how.mounts) root.under.push_back({mount.name, mount.summary, {}, {}, Branch::Words::passed_on});
     // The session's own words, their parameters their MCP tools' (session_tools).
+    std::string rarer;
+    std::size_t index = 0;
     for (const auto& own : session_tools) {
         Branch word{std::string(own[0]), std::string(own[1]), {}, {}, Branch::Words::in_order};
         if (const auto schema = parsed(own[2]))
             for (const auto& [name, property] : schema->root()["properties"].members())
                 word.options.push_back({name, property["description"].text().value_or(""), property["type"].text() == "boolean", {}});
+        // Those a reader begins with are in the help; the rest are named under it.
+        if (index++ >= begun_with) {
+            word.hidden = true;
+            rarer += std::format("{}{}", rarer.empty() ? "" : ", ", own[0]);
+        }
         root.under.push_back(std::move(word));
     }
     cmd::App app = app_of(std::move(root));
@@ -391,38 +455,66 @@ cmd::App tree_of(const Known& known, const CommandLine& how) {
     for (const std::string_view carried : request_words) (void)app.option(cmd::Option(carried).takes_value().global());
     if (!how.version.empty()) (void)app.version(how.version);
     (void)app.help_epilogue(std::format("`{0} <command> --help` describes one whole, as records; `{0} find WORDS` finds one by intent; a command's "
-                                  "words are its parameters in order, or --name value. Records out, a line each; exit 0 done, 1 failed, 2 no request.",
-                                  program_of(how)));
+                                  "words are its parameters in order, or --name value. Records out, a line each; exit 0 done, 1 failed, 2 no request.\n"
+                                  "Also, of the session: {1}.",
+                                  program_of(how), rarer));
     cmd::agent_skills::install(app, {.find = [](std::string_view) -> std::optional<std::string_view> { return std::nullopt; }});
     return app;
 }
 
 // An agent's sheet of a command (`--agent-skill-doc`), from the catalogs: at the root what the program is, how to
 // begin, its tasks with their command lines and its commands; at an operation its parameters, examples, what
-// follows; at a group of operations its commands.
+// follows; at a group of operations its commands. The root's is an index: the first task is whole, each subject's first
+// has its lines, the other tasks are a line each and the commands their names, and it says where the rest is.
 std::optional<std::string> sheet_of(Session& session, const Known& known, std::string_view path, const CommandLine& how) {
     const std::string program = program_of(how);
     if (path.empty()) {
         std::string out = std::format("# {}\n\n{}\n\nBegin with `{} subjects`, `{} describe <subject or operation>`, `{} find <words>`. Records out, a line each; "
                                       "an error carries `next`, requests to send as they are.\n",
                                       program, how.about.empty() ? known.about : how.about, program, program, program);
+        bool whole_told = false;
         for (const auto& [brief, subject, through] : known.briefs) {
             if (!brief.root()["tasks"].is_array() || brief.root()["tasks"].size() == 0) continue;
-            out += through.empty() ? "\n## Tasks\n" : std::format("\n## Tasks of `{}`, through `{}`\n", subject, through);
+            out += through.empty() ? std::format("\n## Tasks of `{}` (`{} describe --task <name>`: one told whole)\n", subject, program)
+                                   : std::format("\n## Tasks of `{}`, through `{}`\n", subject, through);
+            bool first = true;
             for (const json::Node& task : brief.root()["tasks"].items()) {
-                out += std::format("\n**{}** — {}\n", task["name"].text().value_or(""), task["summary"].text().value_or(""));
-                if (const auto doc = task["doc"].text()) out += std::format("\n{}\n", *doc);
+                const std::string name = task["name"].text().value_or(""), summary = task["summary"].text().value_or("");
+                if (!std::exchange(first, false)) {
+                    out += std::format("- `{}` — {}\n", name, summary);
+                    continue;
+                }
+                out += std::format("\n**{}** — {}\n", name, summary);
+                if (const auto doc = task["doc"].text(); doc && !std::exchange(whole_told, true)) out += std::format("\n{}\n", *doc);
                 out += "\n```\n";
                 for (const json::Node& step : task["steps"].items()) out += command_text(step.dump(), how, through) + "\n";
-                out += "```\n";
+                out += "```\n\n";
             }
         }
-        out += "\n## Commands\n\n";
+        // The commands: a few are told, each with what it does; many are named, by the word they begin with.
+        out += std::format("\n## Commands (`{} <command> --help`: one whole)\n\n", program);
+        std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>> groups;
+        std::size_t commands = 0;
         for (const Known::Operation& operation : known.operations) {
             if (!operation.through.empty()) continue;
+            ++commands;
             std::string words = short_of(operation.name, how);
             std::ranges::replace(words, '.', ' ');
-            out += std::format("- `{} {}` — {}\n", program, words, operation.summary);
+            const auto space = words.find(' ');
+            const std::string group = space == std::string::npos ? std::string() : words.substr(0, space);
+            auto held = std::ranges::find(groups, group, [](const auto& each) { return each.first; });
+            if (held == groups.end()) held = groups.insert(groups.end(), {group, {}});
+            held->second.emplace_back(space == std::string::npos ? words : words.substr(space + 1), operation.summary);
+        }
+        for (const auto& [group, listed] : groups) {
+            const std::string begun = group.empty() ? program : std::format("{} {}", program, group);
+            if (commands <= 12) {
+                for (const auto& [word, summary] : listed) out += std::format("- `{} {}` — {}\n", begun, word, summary);
+                continue;
+            }
+            std::string names;
+            for (const auto& [word, summary] : listed) names += std::format("{}{}", names.empty() ? "" : ", ", word);
+            out += std::format("- `{} …` — {}\n", begun, names);
         }
         for (const Mount& mount : how.mounts) out += std::format("- `{} {}` — {}\n", program, mount.name, mount.summary);
         // A carried subject's operations: their names, each sent through its command.
@@ -593,7 +685,8 @@ int command_line(Session& session, std::span<const std::string_view> arguments, 
         std::print(out, "{}", *text);
         return 0;
     }
-    // An operation named by its parts as words (`site build`, `tools install`), or a group's help (`tools`).
+    // An operation named by its parts as words (`site build`, `tools install`), or a group's help (`site`; of a group that is
+    // an operation too, `tools`, only where it is asked for).
     std::string joined;
     if (!given.empty() && !given.front().starts_with("-") && !given.front().contains('.') && !std::ranges::contains(own_words, given.front())) {
         const Known known = known_of(session);
@@ -601,7 +694,10 @@ int command_line(Session& session, std::span<const std::string_view> arguments, 
             joined = named->first;
             given.erase(given.begin() + 1, given.begin() + static_cast<std::ptrdiff_t>(named->second));
             given.front() = joined;
-        } else if (const std::string group = group_named(known, given, how); !group.empty() && std::ranges::count(group, '.') + 1 == static_cast<std::ptrdiff_t>(given.size())) {
+        } else if (const bool asked = given.back() == "--help" || given.back() == "-h"; !asked && operation_named(known, given, how)) {
+            // It is run, below.
+        } else if (const std::string group = group_named(known, given, how);
+                   !group.empty() && std::ranges::count(group, '.') + 1 == static_cast<std::ptrdiff_t>(given.size() - asked)) {
             if (const auto help = tree_of(known, how).help_text_at(group)) {
                 std::print(out, "{}", *help);
                 return 0;
@@ -622,8 +718,12 @@ int command_line(Session& session, std::span<const std::string_view> arguments, 
         for (const std::string& record : described.records) std::println(out, "{}", record);
         return described.finished ? described.exit_code : 1;
     }
-    const std::vector<std::string> words = given.empty() ? std::vector<std::string>{} : named_in_order(session, given);
-    const std::vector<std::string_view> viewed(words.begin(), words.end());
+    const auto words = given.empty() ? std::vector<std::string>{} : named_in_order(session, given);
+    if (!words) {
+        std::println(errors, "{}", words.error());
+        return 2;
+    }
+    const std::vector<std::string_view> viewed(words->begin(), words->end());
     const auto request = request_from(viewed);
     if (!request) {
         std::println(errors, "{}", request.error());

@@ -24,6 +24,7 @@ export module meng.agent.cts;
 import std;
 export import mlibs.cts;
 export import meng.agent;
+import meng.agent.control;
 
 export namespace meng::agent::cts {
 
@@ -76,5 +77,103 @@ struct SourcesProbe {
 
 // Every case against the probe's sources: mtest's conformance cases `<subject>/sources.<case>`.
 void declare_sources(const SourcesProbe& probe, mlibs::cts::Against who, std::source_location at = std::source_location::current());
+
+// The design service's contract (meng.agent.design@1, D-338): a designed subject's facets read through a session as an
+// agent and a generic editor read them — the tree walked whole and by pages, filtered by kind; every property typed
+// and its value of its type; every write a request of the subject's own catalog, which done through a session
+// changes the value it names and is on record, and whose inverse gives back the same texts byte for byte; spans
+// within the length; the same moment drawn the same twice; a pixel traced to the node that drew it; the facets
+// read only as a reading is allowed. A facet the subject does not have is unsupported, never passed.
+inline constexpr std::string_view design_contract = design_protocol;
+
+struct DesignProbe {
+    // A new subject, in the same first state each time.
+    std::function<std::unique_ptr<DesignSubject>()> make;
+    // A value to write: the node, its property and the new value (JSON), unlike the value it has.
+    std::string address, property, value;
+    // The node whose picture and time are asked for (a document of several; empty: the subject's own), a pixel
+    // of that picture at `time` (at scale 1), and the node that drew it.
+    std::string picture;
+    double x = 0, y = 0, time = 0;
+    std::string drawn;
+    // A world whose nodes' placements in three dimensions are asked (the facet `world`); empty: that case is unsupported.
+    std::string world;
+};
+
+// Every case against the probe's subject: mtest's conformance cases `<subject>/design.<case>`.
+void declare_design(const DesignProbe& probe, mlibs::cts::Against who = {}, std::source_location at = std::source_location::current());
+
+// The participant's contract (the world plan §4, WO16): one suite over the three presets — a player's seat, a
+// character's (`npc`: what it senses, agents alone) and a developer's edit claim — through the kernel alone: one
+// identity, one decision, one book. A player and a character sit the same way and act through the same request; a
+// person may not sit where only agents may; two do not share a seat; a developer's claim keeps another agent's
+// write waiting and a person's takes it over; the seats and the claim are one book's, the three one book of facts;
+// under the pace lockstep a step waits for every occupied seat; and the episode played again is the same bits.
+inline constexpr std::string_view participant_contract = "meng.agent.participant@1";
+
+struct ParticipantProbe {
+    // A new subject that offers seats, in the same first state each time.
+    std::function<std::unique_ptr<Subject>()> make;
+    // Sent first by its owner (a world played); empty: none. And the same at the pace lockstep (empty: that case is
+    // unsupported).
+    std::string start, lockstep;
+    // A player's seat and a character's (the `npc` preset: the view `senses`, agents alone).
+    std::string player, npc;
+    // From a seat (`{"$address":{}}` where the seat goes): an action, and the view seen from it. And a step of its time.
+    std::string act, observe, step;
+    // A place a developer claims (an address of the subject) and a write there.
+    std::string developer, write;
+    // The episode played again: answers `same`.
+    std::string replay;
+};
+
+void declare_participant(const ParticipantProbe& probe, mlibs::cts::Against who = {}, std::source_location at = std::source_location::current());
+
+// The suite's sample domain (the plan's K1): a poster of shapes on layers, each shape shown for a span of time and
+// filled with a colour or a pattern (its assets) — every facet of meng.agent.design@1 in one small subject, so that a
+// generic editor is developed against it before a real domain joins. Its source is one text, `poster.json`, written in
+// one canonical form (the same state, the same bytes); its catalog writes it: `poster.set`, `poster.insert`,
+// `poster.remove`, `poster.move`. A write to a shape reaches the shape's span and box (claim units).
+class Poster final : public DesignSubject {
+public:
+    Poster();                           // its first state: two layers, three shapes
+    ~Poster() override;
+    Poster(const Poster&) = delete;
+    Poster& operator=(const Poster&) = delete;
+
+    [[nodiscard]] std::string_view name() const noexcept override { return "poster"; }
+    [[nodiscard]] std::string_view interface_name() const noexcept override { return "meng.agent.cts.poster@1"; }
+    [[nodiscard]] Capabilities capabilities() const noexcept override { return {.observation = true, .control = true}; }
+    [[nodiscard]] std::span<const meng::agent::control::CatalogEntry> operations() const noexcept override;
+    [[nodiscard]] meng::agent::control::Guide guide() const noexcept override;
+    [[nodiscard]] std::uint64_t state_hash() const override;
+    void operate(std::string_view operation, const Request& request, Answer& answer) override;
+
+    [[nodiscard]] Facets facets() const noexcept override;
+    [[nodiscard]] Sources* sources() noexcept override;
+    [[nodiscard]] std::expected<std::vector<DesignNode>, std::string> children(std::string_view address) override;
+    [[nodiscard]] std::vector<NodeKind> kinds() const override;
+    [[nodiscard]] std::expected<std::vector<DesignProperty>, std::string> properties(std::string_view address) override;
+    [[nodiscard]] std::expected<DesignTime, std::string> time(std::string_view at) override;
+    [[nodiscard]] std::vector<std::string> formats() const override;
+    [[nodiscard]] std::expected<Picture, std::string> preview(const PreviewAsk& ask) override;
+    [[nodiscard]] std::expected<std::vector<std::string>, std::string> at(std::string_view of, double x, double y, double time) override;
+    [[nodiscard]] std::expected<std::vector<DesignBox>, std::string> boxes(std::string_view of, double time) override;
+    [[nodiscard]] std::optional<Place> place_of(const Request& request) const override;
+    [[nodiscard]] std::expected<std::unique_ptr<Design>, std::string> version(const std::map<std::string, std::string>& texts) override;
+    [[nodiscard]] std::expected<std::vector<DesignAsset>, std::string> assets() override;
+
+    // Its source as it is now: `poster.json`'s text.
+    [[nodiscard]] std::string text() const;
+    // The probe the suite runs it with.
+    [[nodiscard]] static DesignProbe probe();
+
+    struct State;
+
+private:
+    explicit Poster(std::unique_ptr<State> state);  // another state of it (`version`)
+    std::unique_ptr<State> state_;
+    std::unique_ptr<Sources> sources_;  // over the state, made when first asked
+};
 
 }  // namespace meng::agent::cts

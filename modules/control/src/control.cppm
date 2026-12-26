@@ -7,6 +7,13 @@ export import openas;
 
 export namespace meng::agent::control {
 
+// The one language of operation patterns — a policy layer's operations, a grant's, a plugin's activation events:
+// "*" every operation, a name itself, "prefix.*" those under a prefix, "*.suffix" those ending so.
+[[nodiscard]] bool covers(std::string_view pattern, std::string_view name) noexcept;
+// What a list of patterns lets in: an operation a pattern covers and no `!pattern` takes out. Exclusions alone let
+// in all else; an empty list lets in none.
+[[nodiscard]] bool lets_in(const std::vector<std::string>& patterns, std::string_view operation);
+
 [[nodiscard]] std::optional<openas::Cap> parse_cap(std::string_view text) noexcept;
 [[nodiscard]] std::string cap_name(const openas::Cap& cap);
 enum class Mode : std::uint8_t { automatic, development, dual_user };
@@ -14,14 +21,42 @@ enum class Mode : std::uint8_t { automatic, development, dual_user };
 [[nodiscard]] std::string_view mode_name(Mode mode) noexcept;
 [[nodiscard]] Mode mode_for_profile(std::string_view profile) noexcept;
 
-// Missing values inherit. An empty operations list denies everything;
-// exact names, prefix.* and * are supported. All layers intersect.
+// Whether `place` is held by one of `places` (openas §5.6): equal to it, or under it word by word (`poster/sky`
+// holds `poster/sky/sun`, not `poster/skyline`).
+[[nodiscard]] bool holds(std::span<const std::string> places, std::string_view place) noexcept;
+
+// A budget (openas §5.8, as a layer's): how many requests of its operations the layer lets run before it refuses
+// them — every request (`*`), evaluations (`*.eval`), renders (`preview`, `*.render`).
+struct Budget {
+    std::vector<std::string> operations{"*"};
+    std::uint32_t runs = 0;
+    bool operator==(const Budget&) const = default;
+};
+
+// Missing values inherit. An empty operations list denies everything; exact names, `prefix.*`, `*.suffix` and `*`
+// let operations in, and the same patterns after `!` take them out again (a list of exclusions alone lets in
+// everything else). All layers intersect.
 struct Restrictions {
     std::optional<openas::Cap> cap;
     std::optional<bool> enabled, input;
     std::optional<Mode> mode;
     std::optional<std::vector<std::string>> operations;
+    // Operations a person is asked about first, whatever the cap lets run (a merge into the main line at `propose`):
+    // decided `ask`, so a session with a book of approvals queues them and the agent goes on. A grant given for one
+    // lets it run.
+    std::optional<std::vector<std::string>> asks;
+    // The places its requests may reach (openas §5.6): a request, a reading or a change, at none of them — or whose
+    // place the system cannot tell — is refused, and so are others' records elsewhere. None: every place.
+    std::optional<std::vector<std::string>> places;
+    // Its end (openas §5.7): a request decided at or after it is refused.
+    std::optional<std::chrono::sys_seconds> until;
+    // What it lets run: each budget refuses its operations once it has let `runs` of them run.
+    std::vector<Budget> budgets;
 };
+// A grant as one layer's restrictions — a session opened on an invitation: its operations, its effect as the cap,
+// its places, its end and its budget, and nothing else. With the grant given too, what it covers runs unasked
+// and what it does not is refused.
+[[nodiscard]] Restrictions restrictions_of(const openas::Grant& grant);
 struct Policy {
     Mode mode = Mode::dual_user;
     openas::Cap cap;
@@ -30,6 +65,62 @@ struct Policy {
     Restrictions developer, user;
 };
 [[nodiscard]] Policy policy_for_profile(std::string_view profile, Mode requested = Mode::automatic);
+
+// The four levels of what agents may do (the design 2026-12-20 §13.4, D-344). Each is a preset of the mechanisms
+// above and adds no rule of its own; omui.config.ts's `agent` and Meng Studio use the same names.
+//   observe  reading alone: structure, properties, previews, history, facts           effects up to read
+//   propose  any reversible change in its own branches and stand-ins; a merge into
+//            the main line waits for a person's approval                             up to reversible, merges asked
+//   edit     reversible changes on the main line; irreversible and external ones
+//            asked first                                                              dual-user
+//   open     every declared capability; asking first is the agent's judgement
+//            (D-155, D-345)                                                           development
+enum class Level : std::uint8_t { observe, propose, edit, open };
+[[nodiscard]] std::optional<Level> parse_level(std::string_view text) noexcept;
+[[nodiscard]] std::string_view level_name(Level level) noexcept;
+// The operations that merge into the main line when a project names none: any history's merge.
+inline constexpr std::string_view default_merges = "*.history.merge";
+// A level as one layer's restrictions (a session's, an agent's): it narrows what is above it and never widens it.
+[[nodiscard]] Restrictions restrictions_of(Level level, std::span<const std::string> merges);
+// A level as a host's policy: its mode, with the restrictions above as the user's layer.
+[[nodiscard]] Policy policy_of(Level level, std::span<const std::string> merges);
+
+// Trust earned by a record (the world plan §6, D-392's safety; optional, off unless a person turns it on). On, an
+// agent's level in a subject is no longer the one set for it but one it earns there, between `floor` and that level —
+// the ceiling stays the person's: each change of its that a person looked at and kept counts one, `promote` of them a
+// level; each change of its taken back costs `undone`; each request of its a person refused costs a whole level.
+struct Trust {
+    bool on = false;
+    Level floor = Level::propose;
+    std::uint32_t promote = 20;
+    std::uint32_t undone = 3;
+};
+// An agent's record in a subject: its changes a person looked at and kept, its changes taken back, its requests a
+// person refused.
+struct Record {
+    std::uint64_t kept = 0, undone = 0, refused = 0;
+};
+// The level a record earns: the floor and a level for each `promote` its score reaches (kept, less `undone` for each
+// taken back, less `promote` for each refused), at most `ceiling`; off, the ceiling itself. A ceiling under the floor
+// is the ceiling.
+[[nodiscard]] Level earned(const Trust& trust, Level ceiling, const Record& record) noexcept;
+
+// `policy@1`, this package's kind: a project's or a person's levels — one for every agent, one for an agent named
+// as openas writes an actor —, the operations that merge into the main line, and trust when it is on.
+//     {"$format":"policy@1","policy":{"level":"edit","agents":{"agent:helper":"observe"},"merges":["*.history.merge"],
+//                                      "trust":{"floor":"propose","promote":20,"undone":3}}}
+struct Levels {
+    Level level = Level::edit;
+    std::map<std::string, Level, std::less<>> agents;
+    std::vector<std::string> merges{std::string(default_merges)};
+    Trust trust;
+    // An actor's level: its own entry (by kind and name; a delegate by itself), else the one for every agent.
+    [[nodiscard]] Level of(const openas::Actor& actor) const;
+};
+// Levels from their snapshot. Error: what is wrong, at its JSON pointer, with the words allowed.
+[[nodiscard]] std::expected<Levels, std::string> read_levels(std::string_view snapshot);
+// Their snapshot: the same levels, the same bytes.
+[[nodiscard]] std::string write_levels(const Levels& levels);
 
 // Borrowed operation filter for snapshots and serialization adapters. It
 // performs no copies; effect ceilings and grants are evaluated by Access.
@@ -47,6 +138,14 @@ struct PolicyState {
     std::string source;
     std::array<Restrictions, 3> layers; // developer, user, session
     [[nodiscard]] bool allows(std::string_view operation) const;
+    // Whether a layer asks a person first about the operation (Restrictions::asks), and which ("" none).
+    [[nodiscard]] std::string_view asks(std::string_view operation) const;
+    // Whether a layer names places (Restrictions::places), and whether every one that does holds `place` (none:
+    // the system cannot tell, held by none).
+    [[nodiscard]] bool bounded() const noexcept;
+    [[nodiscard]] bool reaches(std::optional<std::string_view> place) const;
+    // The places of the layers that name them, each once: where a request bounded by them may go.
+    [[nodiscard]] std::vector<std::string> places() const;
 };
 
 class Session {
@@ -66,6 +165,16 @@ private:
     openas::Actor owner_;
     Restrictions restrictions_;
     mutable std::atomic<bool> active_{true};
+    // What its budgets have let run, a count a budget; kept under its access's lock.
+    mutable std::vector<std::uint32_t> spent_;
+};
+
+// A grant as it is given: its number (given in order from 1, never used again) and how many requests it has let
+// run — or, an approval, how many questions it has answered (openas §5.8).
+struct Given {
+    openas::Grant grant;
+    std::uint64_t number = 0;
+    std::uint32_t ran = 0;
 };
 
 // Cold control path; thread-safe policy/session operations. No global access
@@ -82,22 +191,59 @@ public:
     [[nodiscard]] std::shared_ptr<const Session> open_session(Restrictions restrictions = {});
     [[nodiscard]] bool owns(const Session& session) const;
     bool revoke_session(const Session& session);
-    void give(openas::Grant grant);
+    // A grant given (by a present person, openas §5.4): its number.
+    std::uint64_t give(openas::Grant grant);
     std::size_t revoke(const openas::Actor& actor);
+    // One grant taken back, by its number: whether it was there.
+    bool revoke(std::uint64_t number);
     void revoke_all();
     [[nodiscard]] std::vector<openas::Grant> grants() const;
+    // The grants with their numbers and use.
+    [[nodiscard]] std::vector<Given> given() const;
+    // The clock grants' and layers' ends are read on (openas §5.7); the system's by default.
+    void set_clock(std::function<std::chrono::sys_seconds()> clock);
+    // That clock's time now: what an end given elsewhere (an invitation's) is read against.
+    [[nodiscard]] std::chrono::sys_seconds now() const;
     // Evaluates a remote request; its actor is never observed as present.
     // Supply the transport/domain operation when different from name. An
     // empty operation falls back to name, never bypassing the restrictions.
+    // `place`: the place the request reaches (openas §5.6), as its subject tells it; none: it cannot tell.
     [[nodiscard]] openas::Decision decide(std::string_view name, openas::Effect effect, bool person,
-        const openas::Actor& actor, const Session* session = nullptr, std::string_view operation = {}) const;
+        const openas::Actor& actor, const Session* session = nullptr, std::string_view operation = {},
+        std::optional<std::string_view> place = std::nullopt) const;
+    // The same decision with its basis: what let it run, made it ask or refused it — the layer that left the
+    // operation out, or its places, end or budget; the grant that covers it; or the cap and the mode. What the
+    // book of facts keeps (D-346).
+    struct Decided {
+        openas::Decision decision = openas::Decision::refuse;
+        std::string basis;
+        std::uint64_t grant = 0;  // the grant it runs within, or the approval that answers it (its number); 0 none
+    };
+    [[nodiscard]] Decided decide_with_basis(std::string_view name, openas::Effect effect, bool person,
+        const openas::Actor& actor, const Session* session = nullptr, std::string_view operation = {},
+        std::optional<std::string_view> place = std::nullopt) const;
+    // The approval by which `answering` answers, in the person's stead, the question a request of `asking` asked
+    // (openas §5.9) — of `name`, its effect, at its place — under the system's cap; its basis names the approval.
+    // None: no approval does (not within one, the person's own verb, above the cap, or the asker's own).
+    [[nodiscard]] std::optional<Decided> approval_for(std::string_view name, openas::Effect effect, const openas::Actor& asking,
+        const openas::Actor& answering, std::optional<std::string_view> place = std::nullopt) const;
+    // A request let through to its subject, counted: against the grant it ran within and every budget of its
+    // layers that covers `operation`. The use of grants and budgets is the access's bookkeeping, not its policy.
+    void spend(std::string_view operation, const Decided& decided, const Session* session = nullptr) const;
+    // An approval's answer, counted against it (openas §5.8).
+    void spend(const Decided& answered) const;
 private:
     [[nodiscard]] PolicyState effective_locked(const Session* session) const;
+    [[nodiscard]] std::chrono::sys_seconds now_locked() const;
     mutable std::mutex mutex_;
     Policy policy_;
-    std::vector<openas::Grant> grants_;
+    mutable std::vector<Given> grants_;
+    std::uint64_t grant_next_ = 0;
     std::shared_ptr<const void> identity_;
     std::uint64_t grant_epoch_ = 0, session_next_ = 0;
+    // What the developer's and the user's budgets have let run (reset with the policy).
+    mutable std::array<std::vector<std::uint32_t>, 2> spent_;
+    std::function<std::chrono::sys_seconds()> clock_;
 };
 
 // Authority metadata only. Payloads, revisions, results and undo belong to
@@ -210,6 +356,8 @@ struct CatalogEntry {
     // It holds a terminal or a window while it runs (a development session, a server): a person's command line runs
     // it; an agent's entries list it not, and a session that is not a command line refuses it, with the command to type.
     bool terminal = false;
+    // Where it writes is not in its parameters: its subject tells every place (`Design::places_of`), for claims.
+    bool places = false;
 };
 // A task to begin with: what it gets done, and the requests that do it, in order, each as it is sent; `doc`, when
 // to do it and how to tell it worked — the practice a skill states, attached to the steps that carry it out.

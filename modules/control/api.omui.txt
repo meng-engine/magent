@@ -1,18 +1,31 @@
 == meng.agent.control
 export import openas;
 namespace meng::agent::control {
+  [[nodiscard]] bool covers(std::string_view pattern, std::string_view name) noexcept;
+  [[nodiscard]] bool lets_in(const std::vector<std::string>& patterns, std::string_view operation);
   [[nodiscard]] std::optional<openas::Cap> parse_cap(std::string_view text) noexcept;
   [[nodiscard]] std::string cap_name(const openas::Cap& cap);
   enum class Mode : std::uint8_t { automatic, development, dual_user };
   [[nodiscard]] std::optional<Mode> parse_mode(std::string_view text) noexcept;
   [[nodiscard]] std::string_view mode_name(Mode mode) noexcept;
   [[nodiscard]] Mode mode_for_profile(std::string_view profile) noexcept;
+  [[nodiscard]] bool holds(std::span<const std::string> places, std::string_view place) noexcept;
+  struct Budget {
+    std::vector<std::string> operations{…};
+    std::uint32_t runs = 0;
+    bool operator==(const Budget&) const = default;
+  };
   struct Restrictions {
     std::optional<openas::Cap> cap;
     std::optional<bool> enabled, input;
     std::optional<Mode> mode;
     std::optional<std::vector<std::string>> operations;
+    std::optional<std::vector<std::string>> asks;
+    std::optional<std::vector<std::string>> places;
+    std::optional<std::chrono::sys_seconds> until;
+    std::vector<Budget> budgets;
   };
+  [[nodiscard]] Restrictions restrictions_of(const openas::Grant& grant);
   struct Policy {
     Mode mode = Mode::dual_user;
     openas::Cap cap;
@@ -21,6 +34,31 @@ namespace meng::agent::control {
     Restrictions developer, user;
   };
   [[nodiscard]] Policy policy_for_profile(std::string_view profile, Mode requested = Mode::automatic);
+  enum class Level : std::uint8_t { observe, propose, edit, open };
+  [[nodiscard]] std::optional<Level> parse_level(std::string_view text) noexcept;
+  [[nodiscard]] std::string_view level_name(Level level) noexcept;
+  inline constexpr std::string_view default_merges = "*.history.merge";
+  [[nodiscard]] Restrictions restrictions_of(Level level, std::span<const std::string> merges);
+  [[nodiscard]] Policy policy_of(Level level, std::span<const std::string> merges);
+  struct Trust {
+    bool on = false;
+    Level floor = Level::propose;
+    std::uint32_t promote = 20;
+    std::uint32_t undone = 3;
+  };
+  struct Record {
+    std::uint64_t kept = 0, undone = 0, refused = 0;
+  };
+  [[nodiscard]] Level earned(const Trust& trust, Level ceiling, const Record& record) noexcept;
+  struct Levels {
+    Level level = Level::edit;
+    std::map<std::string, Level, std::less<>> agents;
+    std::vector<std::string> merges{…};
+    Trust trust;
+    [[nodiscard]] Level of(const openas::Actor& actor) const;
+  };
+  [[nodiscard]] std::expected<Levels, std::string> read_levels(std::string_view snapshot);
+  [[nodiscard]] std::string write_levels(const Levels& levels);
   struct OperationPolicy {
     bool enabled = true, input = true, session_valid = true;
     std::span<const Restrictions> layers;
@@ -35,11 +73,20 @@ namespace meng::agent::control {
     std::string source;
     std::array<Restrictions, 3> layers;
     [[nodiscard]] bool allows(std::string_view operation) const;
+    [[nodiscard]] std::string_view asks(std::string_view operation) const;
+    [[nodiscard]] bool bounded() const noexcept;
+    [[nodiscard]] bool reaches(std::optional<std::string_view> place) const;
+    [[nodiscard]] std::vector<std::string> places() const;
   };
   class Session {
     [[nodiscard]] openas::Actor attribute(const openas::Actor& requested) const;
     [[nodiscard]] std::string owner() const;
     [[nodiscard]] bool created_for_development() const noexcept;
+  };
+  struct Given {
+    openas::Grant grant;
+    std::uint64_t number = 0;
+    std::uint32_t ran = 0;
   };
   class Access {
     explicit Access(Policy policy = {…});
@@ -51,11 +98,24 @@ namespace meng::agent::control {
     [[nodiscard]] std::shared_ptr<const Session> open_session(Restrictions restrictions = {…});
     [[nodiscard]] bool owns(const Session& session) const;
     bool revoke_session(const Session& session);
-    void give(openas::Grant grant);
+    std::uint64_t give(openas::Grant grant);
     std::size_t revoke(const openas::Actor& actor);
+    bool revoke(std::uint64_t number);
     void revoke_all();
     [[nodiscard]] std::vector<openas::Grant> grants() const;
-    [[nodiscard]] openas::Decision decide(std::string_view name, openas::Effect effect, bool person, const openas::Actor& actor, const Session* session = nullptr, std::string_view operation = {…}) const;
+    [[nodiscard]] std::vector<Given> given() const;
+    void set_clock(std::function<std::chrono::sys_seconds()> clock);
+    [[nodiscard]] std::chrono::sys_seconds now() const;
+    [[nodiscard]] openas::Decision decide(std::string_view name, openas::Effect effect, bool person, const openas::Actor& actor, const Session* session = nullptr, std::string_view operation = {…}, std::optional<std::string_view> place = std::nullopt) const;
+    struct Decided {
+      openas::Decision decision = openas::Decision::refuse;
+      std::string basis;
+      std::uint64_t grant = 0;
+    };
+    [[nodiscard]] Decided decide_with_basis(std::string_view name, openas::Effect effect, bool person, const openas::Actor& actor, const Session* session = nullptr, std::string_view operation = {…}, std::optional<std::string_view> place = std::nullopt) const;
+    [[nodiscard]] std::optional<Decided> approval_for(std::string_view name, openas::Effect effect, const openas::Actor& asking, const openas::Actor& answering, std::optional<std::string_view> place = std::nullopt) const;
+    void spend(std::string_view operation, const Decided& decided, const Session* session = nullptr) const;
+    void spend(const Decided& answered) const;
   };
   struct Invocation {
     std::string answer;
@@ -108,6 +168,7 @@ namespace meng::agent::control {
     std::string_view keywords;
     std::span<const Way> next;
     bool terminal = false;
+    bool places = false;
   };
   struct Task {
     std::string_view name;
