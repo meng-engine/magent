@@ -916,6 +916,12 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
              ways({way_out(std::format("what `{}` takes", request.op), describing(request.op))}));
         return;
     }
+    // Who asks is the session's to say: its owner when it has one, never the line's own claim.
+    Request decided = request;
+    decided.actor = options_.session ? options_.session->attribute(options_.actor) : options_.actor;
+    decided.through = on_behalf();
+    decided.joined = options_.joined;
+    const bool answers_themselves = decided.persons_own();
     // Authority first: nothing reaches a subject undecided — at the place it reaches, where its subject tells it.
     const std::optional<std::string> place = place_in(subject, request);
     Verdict let;  // what let it through: spent once it reaches the subject
@@ -929,8 +935,9 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
         let = verdict(rules(), asking, subject->name(), request.op, effect, found->operation.person, place);
         openas::Decision decision = let.decided.decision;
         basis = let.decided.basis;
-        // Asked first: with a book of approvals, queued (the agent goes on) — or run, approved.
-        if (decision == openas::Decision::ask && options_.approvals) {
+        // Asked first: with a book of approvals, queued (the agent goes on) — or run, approved. A person waits for nobody's
+        // answer but their own, which their request brings (openas §3.2).
+        if (decision == openas::Decision::ask && options_.approvals && !answers_themselves) {
             const std::uint64_t approval = approval_of(request);
             if (const auto admitted = options_.approvals->admits(approval ? std::optional(approval) : std::nullopt, openas::format(options_.actor), request.op, via())) {
                 decision = openas::Decision::run;
@@ -1057,11 +1064,6 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
         for (const meng::agent::control::Way& way : found->next) follows += std::format("{}{}", follows.size() > 1 ? "," : "", way_out(way.why, way.request));
         answer.next(follows + "]");
     }
-    // Who asks is the session's to say: its owner when it has one, never the line's own claim.
-    Request decided = request;
-    decided.actor = options_.session ? options_.session->attribute(options_.actor) : options_.actor;
-    decided.through = on_behalf();
-    decided.joined = options_.joined;
     decided.approved = approved;
     // What a delegated operation runs is decided where it runs, by this session's access too (the stricter wins).
     // An effect asked about first runs only as the operation itself would: answered yes, or approved (an approval
@@ -1074,20 +1076,20 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
     if (found->delegated && (options_.access || !options_.acting.by.empty()))
         decided.may_run = [under = rules(), asking, actor = options_.actor, through = via(), served = std::string(subject->name()), text = std::string(line),
                            again = answered(request), approval = approval_of(request), agreed = request.answer == "yes" && !options_.joined, asked = std::make_shared<Asked>(),
-                           acting = options_.acting, op = request.op, place](openas::Effect effect, std::string_view what, Answer& answer) -> bool {
+                           acting = options_.acting, op = request.op, place, answers_themselves](openas::Effect effect, std::string_view what, Answer& answer) -> bool {
             if (!acting.by.empty() && effect > acting.most) {
                 answer.fail(openas::error_code::refused, std::format("{} is {}, and `{}`, which asks it, declares no more than {}", what, openas::name(effect), acting.by, openas::name(acting.most)));
                 return false;
             }
             const auto decided = verdict(under, asking, served, op, effect, false, place).decided;
-            const std::shared_ptr<Approvals>& approvals = under.approvals;
+            const std::shared_ptr<Approvals> approvals = answers_themselves ? nullptr : under.approvals;
             if (decided.decision == openas::Decision::refuse) {
                 answer.fail(openas::error_code::refused, std::format("{} ({}) is not allowed in this session: {}", what, openas::name(effect), decided.basis),
                             openas::exit_code::failed, ways({way_out(std::format("what else `{}` can do: a reading or a preview may be allowed", served), describing_subject(served))}));
                 return false;
             }
             if (decided.decision == openas::Decision::run) return true;
-            // As the operation's own: "answer":"yes" stands only where there is no book of approvals to queue in.
+            // As the operation's own: "answer":"yes" stands where there is no book of approvals to queue in, and for a person's own request.
             if (!approvals) {
                 if (agreed) return true;
                 answer.fail(openas::error_code::needs_answer,

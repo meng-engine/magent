@@ -23,7 +23,7 @@ sources = ["src/*.cppm", "src/*.cpp"]
 [dependencies]
 meng.agent = { path = "../../." }
 openlifa.openas = "0.2.8"
-luban.xbus      = { git = "https://github.com/luban-os/base.git", rev = "4944c3d098a3c5f3a41226a98d5b884a5c3ad227" }
+luban.xbus      = { git = "https://github.com/luban-os/base.git", rev = "07419558f57f63e24189f306e1e2779307788d6a" }
 
 [dev-dependencies]
 mcpplibs.mtest = "0.11.7"

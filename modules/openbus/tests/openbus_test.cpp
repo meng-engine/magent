@@ -7,6 +7,7 @@ import mcpplibs.mtest;
 import meng.agent;
 import meng.agent.openbus;
 import openas;
+import openbus;
 
 using namespace mcpplibs::mtest;
 namespace agent = meng::agent;
@@ -35,7 +36,7 @@ private:
 UTest cases{"agent.openbus", [] {
     "a program is asked over the bus: each caller has a session, in the name the bus gives"_test = [] {
         const xbus::Address at{"local", (std::filesystem::temp_directory_path() / std::format("agent-openbus-{}", std::random_device{}())).string()};
-        xbus::Router        router({.root = "host/test", .listen = {at}});
+        xbus::Router        router({.root = "host/test", .listen = {at}, .permissions = ::openbus::Permissions::all()});
         const auto          listening = router.listen();
         if (!listening) skip(listening.error());
         std::jthread runs([&](std::stop_token ends) {

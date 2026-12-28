@@ -107,6 +107,17 @@ static UTest cases{"agent.governance", [] {
         expect(ask(agent_session, R"({"op":"cells.mail"})").code == "needs-answer") << "stopped: asked again";
     };
 
+    "a person answers for themselves: asked first, they say yes with the request, and nothing waits"_test = [] {
+        Place place(control::Level::edit);
+        auto person = place.session(ana);
+        const Said asked = ask(person, R"({"op":"cells.shred"})");
+        expect(asked.code == "needs-answer" && !asked.data.contains("pending") && asked.text.contains("yes")) << asked.text;
+        expect(place.approvals->list({}, true).empty()) << "they wait for nobody";
+        expect(ask(person, R"({"op":"cells.shred","answer":"yes"})").done);
+        auto agent_session = place.session(helper);
+        expect(ask(agent_session, R"({"op":"cells.shred","answer":"yes"})").data.contains("\"pending\"")) << "an agent's yes is not a person's";
+    };
+
     "an agent's own level narrows what the access allows, and the fact says so"_test = [] {
         Place place(control::Level::edit);
         auto facts = std::make_shared<agent::Facts>();
