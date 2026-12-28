@@ -77,6 +77,12 @@ constexpr std::string_view session_tools[][3] = {
      R"({"type":"object","properties":{"approval":{"type":"integer"},"answer":{"type":"string","enum":["yes","no"]},"scope":{"type":"string","enum":["once","session","always"]}}})"},
 };
 
+// What a word of the session's takes, as its tool's schema says; empty: the session has no such word.
+std::string_view schema_of_word(std::string_view name) {
+    const auto found = std::ranges::find(session_tools, name, [](const auto& own) { return own[0]; });
+    return found == std::ranges::end(session_tools) ? std::string_view{} : (*found)[2];
+}
+
 // The first data record's `data` of an answer.
 std::optional<json::Document> data_of(const Answered& answered) {
     for (const std::string& record : answered.records)
@@ -184,23 +190,6 @@ std::expected<std::string, std::string> request_from(std::span<const std::string
     return out + "}";
 }
 
-Answered answer_to(Session& session, std::string_view request, std::chrono::milliseconds wait) {
-    auto answered = std::make_shared<Answered>();
-    session.request(request, [answered](std::string_view line) {
-        answered->records.emplace_back(line);
-        if (const auto document = parsed(line); document && document->root()["kind"].text() == "result") {
-            answered->exit_code = static_cast<int>(document->root()["exitCode"].integer().value_or(1));
-            answered->finished = true;
-        }
-    });
-    const auto until = std::chrono::steady_clock::now() + wait;
-    while (!answered->finished && std::chrono::steady_clock::now() < until) {
-        session.poll();
-        if (!answered->finished) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    return std::move(*answered);
-}
-
 namespace {
 
 // What any request may carry beside its operation's parameters (openas §6): who asks and why, a person's answer and
@@ -236,13 +225,20 @@ std::expected<std::vector<std::string>, std::string> named_in_order(Session& ses
     const std::string_view op = arguments.front();
     constexpr std::array own{"subjects", "help", "describe", "find", "log", "chain", "--request", "--help", "-h"};
     if (arguments.size() == 1 || std::ranges::contains(own, op)) return out;
-    const auto described = data_of(answer_to(session, std::format(R"({{"op":"describe","operation":{}}})", json_text(op))));
-    if (!described || !described->root()["parameters"].is_array()) return std::vector{std::string(op)};
     Parameters parameters;
-    for (const bool optional : {false, true})
-        for (const json::Node& parameter : described->root()["parameters"].items())
-            if (parameter["optional"].boolean().value_or(false) == optional)
-                parameters.emplace_back(parameter["name"].text().value_or(""), parameter["type"].text() == "bool");
+    if (const auto schema = parsed(schema_of_word(op))) {
+        // The session's own: `approve 1 yes`.
+        const auto needed = schema->root()["required"].items();
+        for (const bool optional : {false, true})
+            for (const auto& [name, property] : schema->root()["properties"].members())
+                if (std::ranges::none_of(needed, [&](const json::Node& each) { return each.text() == name; }) == optional) parameters.emplace_back(name, property["type"].text() == "boolean");
+    } else {
+        const auto described = data_of(answer_to(session, std::format(R"({{"op":"describe","operation":{}}})", json_text(op))));
+        if (!described || !described->root()["parameters"].is_array()) return std::vector{std::string(op)};
+        for (const bool optional : {false, true})
+            for (const json::Node& parameter : described->root()["parameters"].items())
+                if (parameter["optional"].boolean().value_or(false) == optional) parameters.emplace_back(parameter["name"].text().value_or(""), parameter["type"].text() == "bool");
+    }
     const auto parameter = [&](std::string_view name) { return std::ranges::find(parameters, name, &std::pair<std::string, bool>::first); };
     std::vector<std::string> named{std::string(op)}, words, given, rest;
     for (std::size_t at = 1; at < arguments.size(); ++at) {
@@ -704,15 +700,16 @@ int command_line(Session& session, std::span<const std::string_view> arguments, 
             }
         }
     }
-    // A name without a dot is the product's own, when the program has one.
+    // A name without a dot is the product's own, when the program has one; a word of the session's (`approvals`, `undo`) is so
+    // only where the product has an operation called that.
     std::string prefixed;
     if (!how.product.empty() && !given.empty() && !given.front().starts_with("-") && !given.front().contains('.') && !std::ranges::contains(own_words, given.front())) {
         prefixed = how.product + "." + std::string(given.front());
-        given.front() = prefixed;
+        if (schema_of_word(given.front()).empty() || data_of(answer_to(session, std::format(R"({{"op":"describe","operation":{}}})", json_text(prefixed))))) given.front() = prefixed;
     }
     // An operation's --help: the operation described whole (its parameters, cost, undo, examples); the session's
     // own words' (`describe --help`): how to ask here.
-    const bool own_word = !given.empty() && std::ranges::contains(own_words, given.front());
+    const bool own_word = !given.empty() && (std::ranges::contains(own_words, given.front()) || !schema_of_word(given.front()).empty());
     if (given.size() > 1 && !given.front().starts_with("-") && std::ranges::any_of(given | std::views::drop(1), [](std::string_view word) { return word == "--help" || word == "-h"; })) {
         const Answered described = answer_to(session, own_word ? std::string(R"({"op":"help"})") : std::format(R"({{"op":"describe","operation":{}}})", json_text(given.front())));
         for (const std::string& record : described.records) std::println(out, "{}", record);

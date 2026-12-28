@@ -57,6 +57,23 @@ struct Accepting {
 
 }  // namespace
 
+Answered answer_to(Session& session, std::string_view request, std::chrono::milliseconds wait) {
+    auto answered = std::make_shared<Answered>();
+    session.request(request, [answered](std::string_view line) {
+        answered->records.emplace_back(line);
+        if (const auto document = mlibs::json::Document::parse(line, ""); document && document->root()["kind"].text() == "result") {
+            answered->exit_code = static_cast<int>(document->root()["exitCode"].integer().value_or(1));
+            answered->finished = true;
+        }
+    });
+    const auto until = std::chrono::steady_clock::now() + wait;
+    while (!answered->finished && std::chrono::steady_clock::now() < until) {
+        session.poll();
+        if (!answered->finished) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return std::move(*answered);
+}
+
 std::filesystem::path default_directory() {
     if (auto base = mcpplibs::os::dirs::runtime()) return *base / "openmui";
     // Every user's in one place there: a name of this user's own (their home's).
@@ -112,6 +129,7 @@ struct Endpoint::Impl {
     std::deque<Incoming>                                inbox;
     std::map<const Link*, std::unique_ptr<Session>>     sessions;
     bool                                                running = false;
+    std::string                                         descriptor;  // as it was written here
 
     explicit Impl(EndpointOptions given) : options(std::move(given)) {}
 
@@ -236,7 +254,9 @@ std::expected<void, std::string> Endpoint::start() {
         descriptor += std::format(",\"port\":{}", d.loopback->port());
         d.loopback_acceptor = std::jthread([&d](std::stop_token stop) { d.accept_loopback(stop); });
     }
-    descriptor += '}';
+    // Told from another's that takes the name later (`stop`).
+    descriptor += std::format(",\"instance\":{}}}", json_text(mcpplibs::os::random::hex(8).value_or("")));
+    d.descriptor = descriptor;
     if (auto written = mcpplibs::os::fs::write_atomic(d.directory / (d.options.name + std::string(descriptor_suffix)), descriptor); !written)
         mlibs::log::warn("the endpoint descriptor was not written: {}", written.error().message());
     d.acceptor = std::jthread([&d, held = d.accepting](std::stop_token stop) { d.accept_loop(stop, held); });
@@ -251,10 +271,16 @@ void Endpoint::stop() {
     // Reached by its name, the thread sees the stop at once; what answers at the name may be another's by now, and then
     // it never does.
     constexpr std::chrono::seconds at_once{1};
+    const std::filesystem::path described = d.directory / (d.options.name + std::string(descriptor_suffix));
+    const bool own = mcpplibs::os::fs::read(described).value_or("") == d.descriptor;
     const auto left = d.accepting->left.get_future();
-    if (ipc::connection::connect(d.directory, d.options.name) && left.wait_for(at_once) == std::future_status::ready) {
-        d.acceptor.join();
+    const bool ended = ipc::connection::connect(d.directory, d.options.name) && left.wait_for(at_once) == std::future_status::ready;
+    if (ended) d.acceptor.join();
+    if (ended && own) {
         d.accepting->listener.close();
+    } else if (ended) {
+        // Closing takes the name away, which is another's now: the listener is kept unclosed.
+        (void)new std::shared_ptr(d.accepting);
     } else {
         // Its name is gone (the directory removed while it ran), or another's: no connection can wake the accept. Once
         // `handing` is passed the thread can touch nothing of this endpoint, so it is let go with the listener it holds.
@@ -273,8 +299,7 @@ void Endpoint::stop() {
     }
     d.part();
     std::error_code ec;
-    std::filesystem::remove(d.directory / (d.options.name + std::string(descriptor_suffix)), ec);
-    std::filesystem::remove(d.directory / (d.options.name + ".secret"), ec);
+    if (own) std::filesystem::remove(described, ec), std::filesystem::remove(d.directory / (d.options.name + ".secret"), ec);
     d.running = false;
 }
 

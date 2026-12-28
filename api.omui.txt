@@ -687,7 +687,7 @@ namespace meng::agent {
     [[nodiscard]] std::vector<Approval> list(std::string_view actor = {…}, bool waiting = false) const;
     [[nodiscard]] std::optional<Approval> find(std::uint64_t id) const;
     std::expected<Approval, std::string> answer(std::uint64_t id, bool yes, std::string_view scope, std::string_view by, std::string_view through = {…});
-    [[nodiscard]] std::optional<Approval> admits(std::optional<std::uint64_t> id, std::string_view actor, std::string_view operation, std::string_view via = {…}, std::string_view about = {…});
+    [[nodiscard]] std::optional<Approval> admits(std::optional<std::uint64_t> id, std::string_view actor, std::string_view operation, std::string_view via = {…}, std::string_view about = {…}, std::string_view request = {…});
     void stop(std::string_view by);
   };
 }
@@ -1007,6 +1007,12 @@ namespace meng::agent {
     virtual void request(std::string_view line, const Reply& reply) = 0;
     virtual void poll();
   };
+  struct Answered {
+    std::vector<std::string> records;
+    int exit_code = 0;
+    bool finished = false;
+  };
+  [[nodiscard]] Answered answer_to(Session& session, std::string_view request, std::chrono::milliseconds wait = std::chrono::seconds(30));
   struct Caller {
     std::string actor;
     openas::Effect most = openas::Effect::external;
@@ -1331,12 +1337,6 @@ namespace meng::agent {
 == meng.agent:host
 namespace meng::agent {
   [[nodiscard]] std::expected<std::string, std::string> request_from(std::span<const std::string_view> arguments);
-  struct Answered {
-    std::vector<std::string> records;
-    int exit_code = 0;
-    bool finished = false;
-  };
-  [[nodiscard]] Answered answer_to(Session& session, std::string_view request, std::chrono::milliseconds wait = std::chrono::seconds(30));
   struct Mount {
     std::string name, summary;
     std::function<int(std::span<const std::string_view>, std::ostream&, std::ostream&)> run;

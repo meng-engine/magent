@@ -32,6 +32,15 @@ public:
     virtual void poll() {}
 };
 
+// A request's answer, whole: its records as sent, and the result's exit code.
+struct Answered {
+    std::vector<std::string> records;
+    int                      exit_code = 0;
+    bool                     finished = false;  // a result came (else the session did not answer in time)
+};
+// A request sent and its answer taken: the session pumped until the result comes, for at most `wait`.
+[[nodiscard]] Answered answer_to(Session& session, std::string_view request, std::chrono::milliseconds wait = std::chrono::seconds(30));
+
 // Who is at a conversation's other end, by the word of whoever brought them: they do not say it themselves.
 struct Caller {
     std::string    actor;                           // none: each request says who asks (a connection made at the endpoint)

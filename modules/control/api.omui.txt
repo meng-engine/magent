@@ -21,6 +21,7 @@ namespace meng::agent::control {
     std::optional<Mode> mode;
     std::optional<std::vector<std::string>> operations;
     std::optional<std::vector<std::string>> asks;
+    std::optional<std::vector<std::string>> asks_at;
     std::optional<std::vector<std::string>> places;
     std::optional<std::chrono::sys_seconds> until;
     std::vector<Budget> budgets;
@@ -74,6 +75,7 @@ namespace meng::agent::control {
     std::array<Restrictions, 3> layers;
     [[nodiscard]] bool allows(std::string_view operation) const;
     [[nodiscard]] std::string_view asks(std::string_view operation) const;
+    [[nodiscard]] std::string_view asks_at(std::optional<std::string_view> place) const;
     [[nodiscard]] bool bounded() const noexcept;
     [[nodiscard]] bool reaches(std::optional<std::string_view> place) const;
     [[nodiscard]] std::vector<std::string> places() const;

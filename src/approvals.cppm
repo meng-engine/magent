@@ -50,9 +50,11 @@ public:
     // one granted once is used up), or a standing yes for its actor and operation — either about the same one
     // (`about`). A request a connection asks in another's name (`via`) is let by what was asked over that
     // connection alone: a yes to the named one itself is not the connection's. `actor` as openas writes the whole of it,
-    // whom it acts for with it: a yes to `agent:cy` is not one to the `agent:cy` somebody else brought. None: neither.
+    // whom it acts for with it: a yes to `agent:cy` is not one to the `agent:cy` somebody else brought. `request`: what is
+    // sent now; a yes for once is for the request that was read, whatever is said of its number and of the approval, and
+    // lets no other. None: neither.
     [[nodiscard]] std::optional<Approval> admits(std::optional<std::uint64_t> id, std::string_view actor, std::string_view operation, std::string_view via = {},
-                                                 std::string_view about = {});
+                                                 std::string_view about = {}, std::string_view request = {});
     // Every standing yes taken back and every waiting request refused (`stop`).
     void stop(std::string_view by);
 

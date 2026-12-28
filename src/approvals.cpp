@@ -3,8 +3,23 @@ module meng.agent;
 
 import std;
 import openas;
+import mlibs.json;
 
 namespace meng::agent {
+
+namespace {
+
+// A request without what is said about it: its number, the approval it is sent with, and that somebody agreed.
+std::map<std::string, std::string> what_it_asks(std::string_view request) {
+    std::map<std::string, std::string> out;
+    const auto document = mlibs::json::Document::parse(std::string(request), "request");
+    if (!document || !document->root().is_object()) return {{"", std::string(request)}};
+    for (const auto& [name, value] : document->root().members())
+        if (name != "re" && name != "approval" && name != "answer") out.emplace(name, value.dump());
+    return out;
+}
+
+}  // namespace
 
 std::string_view state_name(Approval::State state) noexcept {
     switch (state) {
@@ -60,7 +75,7 @@ std::expected<Approval, std::string> Approvals::answer(std::uint64_t id, bool ye
 }
 
 std::optional<Approval> Approvals::admits(std::optional<std::uint64_t> id, std::string_view actor, std::string_view operation, std::string_view via,
-                                          std::string_view about) {
+                                          std::string_view about, std::string_view request) {
     // Asked as itself (`via` empty), whatever connection the yes was asked over serves: it was a yes to the actor.
     const auto standing = standing_.lower_bound({std::string(actor), std::string(operation), std::string(about), std::string(via)});
     if (standing != standing_.end() && std::get<0>(standing->first) == actor && std::get<1>(standing->first) == operation && std::get<2>(standing->first) == about &&
@@ -71,6 +86,7 @@ std::optional<Approval> Approvals::admits(std::optional<std::uint64_t> id, std::
     if (found == kept_.end() || found->state != Approval::State::granted || openas::format(found->actor) != actor || found->operation != operation ||
         found->about != about || (!via.empty() && found->via != via))
         return std::nullopt;
+    if (found->scope == "once" && !request.empty() && what_it_asks(request) != what_it_asks(found->request)) return std::nullopt;
     const Approval used = *found;
     if (found->scope == "once") found->state = Approval::State::used;
     return used;

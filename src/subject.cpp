@@ -939,7 +939,7 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
         // answer but their own, which their request brings (openas §3.2).
         if (decision == openas::Decision::ask && options_.approvals && !answers_themselves) {
             const std::uint64_t approval = approval_of(request);
-            if (const auto admitted = options_.approvals->admits(approval ? std::optional(approval) : std::nullopt, openas::format(options_.actor), request.op, via())) {
+            if (const auto admitted = options_.approvals->admits(approval ? std::optional(approval) : std::nullopt, openas::format(options_.actor), request.op, via(), {}, line)) {
                 decision = openas::Decision::run;
                 basis += std::format("; {}", approved_text(*admitted));
                 approved = admitted->id;
@@ -1098,7 +1098,7 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
                 return false;
             }
             if (!asked->admitted)
-                asked->admitted = approvals->admits(approval ? std::optional(approval) : std::nullopt, openas::format(actor), op, through).has_value();
+                asked->admitted = approvals->admits(approval ? std::optional(approval) : std::nullopt, openas::format(actor), op, through, {}, text).has_value();
             if (*asked->admitted) return true;
             if (!asked->queued)
                 asked->queued = approvals->ask({.id = 0, .subject = served, .operation = op, .request = text, .actor = actor, .effect = effect,

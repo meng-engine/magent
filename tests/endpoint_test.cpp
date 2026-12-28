@@ -231,6 +231,7 @@ UTest cases{"agent.endpoint", [] {
         auto client = agent::Connection::connect("world-taken", directory);
         expect(fatal(client.has_value())) << (client ? "" : client.error());
         expect(client->send("hello").has_value() && next(*second, *client) == "heard hello") << "the other answers at the name";
+        expect(agent::list(directory).size() == 1u) << "and is still found by it";
     };
 
     "a name of its own: the application's id, else a default"_test = [] {

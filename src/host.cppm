@@ -29,15 +29,6 @@ export namespace meng::agent {
 // `log`. Why the arguments make none, else.
 [[nodiscard]] std::expected<std::string, std::string> request_from(std::span<const std::string_view> arguments);
 
-// A request's answer, whole: its records as sent, and the result's exit code.
-struct Answered {
-    std::vector<std::string> records;
-    int                      exit_code = 0;
-    bool                     finished = false;  // a result came (else the session did not answer in time)
-};
-// A request sent and its answer taken: the session pumped until the result comes, for at most `wait`.
-[[nodiscard]] Answered answer_to(Session& session, std::string_view request, std::chrono::milliseconds wait = std::chrono::seconds(30));
-
 // The command line's entry: the request the arguments make — an operation's words without names are its
 // parameters in its catalog's order, the ones it needs first (`document.check rise.json` is --file rise.json) — sent; its records printed one a line on `out`; the
 // result's exit code returned (2: the arguments make no request, said on `errors` with the way to write one).

@@ -94,6 +94,7 @@ static UTest cases{"agent.governance", [] {
         expect(ask(agent_session, R"({"op":"approvals","waiting":true})").data.contains("\"operation\":\"cells.shred\""));
         expect(ask(agent_session, R"({"op":"approve","approval":1,"answer":"yes"})").code == "refused") << "only a person answers";
         expect(ask(person, R"({"op":"approve","approval":1,"answer":"yes","scope":"once"})").done);
+        expect(ask(agent_session, R"({"op":"cells.shred","approval":1,"intent":"another"})").code == "needs-answer") << "a yes is for the request that was read";
         expect(ask(agent_session, R"({"op":"cells.shred","approval":1})").done && place.cells.cells.empty());
         expect(ask(agent_session, R"({"op":"cells.shred","approval":1})").code == "needs-answer") << "once: used up";
         // From now on: the same operation runs unasked, until stop.
@@ -105,6 +106,23 @@ static UTest cases{"agent.governance", [] {
         expect(ask(agent_session, R"({"op":"cells.mail"})").done) << "standing";
         place.approvals->stop("person:ana");
         expect(ask(agent_session, R"({"op":"cells.mail"})").code == "needs-answer") << "stopped: asked again";
+    };
+
+    "a person reads and answers what waits from a program's command line: the session's words are its own there"_test = [] {
+        Place place(control::Level::edit);
+        auto agent_session = place.session(helper);
+        auto person = place.session(ana);
+        expect(ask(agent_session, R"({"op":"cells.shred"})").code == "needs-answer");
+        const auto says = [&](std::vector<std::string_view> words) {
+            std::ostringstream out, errors;
+            const int code = agent::command_line(person, words, out, errors, {.product = "cells"});
+            return std::format("{} {}{}", code, out.str(), errors.str());
+        };
+        expect(says({"approvals"}).contains(R"("operation":"cells.shred")")) << says({"approvals"});
+        expect(says({"approve", "1", "yes"}).starts_with("0 ")) << "its parameters in order";
+        expect(ask(agent_session, R"({"op":"cells.shred","approval":1})").done);
+        expect(says({"set", "--cell", "a", "--value", "x"}).starts_with("0 ") && says({"undo"}).starts_with("0 ") && place.cells.cells.at("a") == "\"\"") << "and the product's own as before";
+        expect(says({"approve", "--sure"}).starts_with("2 ")) << "an option it does not take is refused";
     };
 
     "a person answers for themselves: asked first, they say yes with the request, and nothing waits"_test = [] {
