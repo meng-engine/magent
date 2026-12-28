@@ -55,7 +55,7 @@ public:
     // lets no other. None: neither.
     [[nodiscard]] std::optional<Approval> admits(std::optional<std::uint64_t> id, std::string_view actor, std::string_view operation, std::string_view via = {},
                                                  std::string_view about = {}, std::string_view request = {});
-    // Every standing yes taken back and every waiting request refused (`stop`).
+    // Every standing yes and every one not used yet taken back, and every waiting request refused (`stop`).
     void stop(std::string_view by);
 
 private:

@@ -95,7 +95,7 @@ std::optional<Approval> Approvals::admits(std::optional<std::uint64_t> id, std::
 void Approvals::stop(std::string_view by) {
     standing_.clear();
     for (Approval& approval : kept_)
-        if (approval.state == Approval::State::waiting) {
+        if (approval.state == Approval::State::waiting || approval.state == Approval::State::granted) {
             approval.state = Approval::State::refused;
             approval.by = std::string(by);
         }

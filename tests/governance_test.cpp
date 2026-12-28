@@ -104,8 +104,13 @@ static UTest cases{"agent.governance", [] {
         const auto number = pending->root()["pending"].integer().value_or(0);
         expect(ask(person, std::format(R"({{"op":"approve","approval":{},"answer":"yes","scope":"always"}})", number)).done);
         expect(ask(agent_session, R"({"op":"cells.mail"})").done) << "standing";
+        const auto once = mlibs::json::Document::parse(ask(agent_session, R"({"op":"cells.shred"})").data, "pending");
+        expect(fatal(once.has_value()));
+        const auto granted = once->root()["pending"].integer().value_or(0);
+        expect(ask(person, std::format(R"({{"op":"approve","approval":{},"answer":"yes","scope":"once"}})", granted)).done);
         place.approvals->stop("person:ana");
         expect(ask(agent_session, R"({"op":"cells.mail"})").code == "needs-answer") << "stopped: asked again";
+        expect(ask(agent_session, std::format(R"({{"op":"cells.shred","approval":{}}})", granted)).code == "needs-answer") << "nor does a yes hold that was not used yet";
     };
 
     "a person reads and answers what waits from a program's command line: the session's words are its own there"_test = [] {
