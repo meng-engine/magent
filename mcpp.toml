@@ -25,38 +25,65 @@ kind = "module"
 kind = "lib"
 
 [build]
-sources = ["src/*.cppm", "src/*.cpp"]
+sources = ["src/*.cppm", "src/*.cpp", "src/review/*.cppm"]  # review/: the catalog of the review requests (ops-gen)
 
 # Recorded sessions (src/session/, module meng.agent.session; D-57): a header and timestamped entries as NDJSON
 # (`<name>.session.xdef.jsonl`), sought, sliced, merged, read back byte-identical — what drove a subject, in time.
 # A feature: it takes nlohmann/json, which the kernel's other consumers do not (release plan §4.2 rule 3: its
 # one consumer is omui.semantic's recorder and player).
 [features]
+# The command line and MCP entries (src/host/, meng.agent:host's implementation): a program that has a command line
+# names it. A program that has none links no command-line library; calling an entry without the feature does not link.
+host = { sources = ["src/host/*.cpp"] }
 session = { sources = ["src/session/*.cppm", "src/session/*.cpp"] }
+remote = { sources = ["src/remote/*.cppm", "src/remote/*.cpp"] }
+# A subject whose documents are a kind's files in a directory (src/documents/, module meng.agent.documents): their
+# texts, and set, insert, remove and move spliced into them (JSON, or a data module's TypeScript). A feature: it takes
+# the TypeScript reader.
+documents = { sources = ["src/documents/*.cppm", "src/documents/*.cpp"] }
+# A project's content made in code, with one owner for the subjects on it, and the subject `code` (src/code/, module
+# meng.agent.documents.code): it takes the data tool.
+code = { sources = ["src/code/*.cppm", "src/code/*.cpp"], implies = ["documents"] }
+
+# The command tree, its help and an agent's sheets (D-324): one command-line implementation.
+[feature-deps.host]
+mcpplibs.cmdline = { version = "0.7.0", features = ["agent-skills"] }
 
 [feature-deps.session]
 nlohmann.json = "3.12.0"
 
+[feature-deps.documents]
+mlibs.ts = { git = "https://github.com/meng-engine/mlibs", rev = "be0aa312b283c04688712839196469b274e3573e" }
+
+[feature-deps.code]
+mlibs.xdef.tool = { git = "https://github.com/meng-engine/mlibs", rev = "be0aa312b283c04688712839196469b274e3573e" }
+
+# A session with a workspace's authority over the network (meng.agent.remote): a WebSocket whose
+# messages are a Noise XX channel keyed by Ed25519 identities; invitations, signed requests, revocation
+# (the plan's MK3, MK4).
+[feature-deps.remote]
+mlibs.http = { git = "https://github.com/meng-engine/mlibs", rev = "be0aa312b283c04688712839196469b274e3573e" }
+mlibs.crypto = { git = "https://github.com/meng-engine/mlibs", rev = "be0aa312b283c04688712839196469b274e3573e", features = ["noise"] }
+
 [dependencies]
-mlibs.utils = { git = "https://github.com/meng-engine/mlibs", rev = "47aec0375c380a79a8c3aba69bd2e8a10c7dabea" }
-mlibs.json = { git = "https://github.com/meng-engine/mlibs", rev = "47aec0375c380a79a8c3aba69bd2e8a10c7dabea" }
+mlibs.utils = { git = "https://github.com/meng-engine/mlibs", rev = "be0aa312b283c04688712839196469b274e3573e" }
+mlibs.json = { git = "https://github.com/meng-engine/mlibs", rev = "be0aa312b283c04688712839196469b274e3573e" }
+mlibs.xdef = { git = "https://github.com/meng-engine/mlibs", rev = "be0aa312b283c04688712839196469b274e3573e" }  # requests@1's head (:work)
 # Authority: every request of a subject is decided there first (openas).
 meng.agent.control = { path = "modules/control" }
-openlifa.openas = "0.2.1"
-mcpplibs.os   = "0.4.14"
-# The command tree, its help and an agent's sheets (D-324): one command-line implementation.
-mcpplibs.cmdline = { version = "0.7.0", features = ["agent-skills"] }
+openlifa.openas = "0.2.8"
+mcpplibs.os   = "0.4.24"
 
 [test]
-features = ["session"]  # tests/session_test.cpp
+features = ["host", "session", "remote", "documents", "code"]  # tests/host_test.cpp, session_test.cpp, remote_test.cpp, documents_test.cpp, code_test.cpp
 
 [dev-dependencies]
-mcpplibs.mtest = "0.11.6"
+mcpplibs.mtest = "0.11.7"
 
 # The declared data kinds this package owns (mlibs.xdef registry, D-209): each kind and its major
 # version, and the define module a data module imports each from (none: only tools write it).
 [package.metadata.openmui.xdef]
-kinds = { endpoint = 1, replay = 1, session = 1 }
+kinds = { endpoint = 1, handoff = 1, invitation = 1, replay = 1, role = 1, session = 1, trust = 1 }
 
 [workspace]
 members = [
@@ -76,13 +103,18 @@ debug = false
 strip = true
 
 # Sanitizers (plan §19.1 "内存"): AddressSanitizer and UndefinedBehavior-
-# Sanitizer over every unit of the graph, the first finding fatal. CI runs
+# Sanitizer over every C++ unit of the graph, the first finding fatal. CI runs
 # `mcpp test --workspace --profile sanitize` nightly on Linux.
+# `dialect_cxxflags` reaches every C++ unit; a profile's `cxxflags` and `cflags`
+# reach the selected members alone (mcpp 04 §2.9), so C units of dependencies
+# (QuickJS among them) are not instrumented by this profile: with clang,
+# `CCC_OVERRIDE_OPTIONS='# +-fsanitize=address,undefined'` and `--cache off`
+# reach them too.
 [workspace.profile.sanitize]
 opt      = 1
 debug    = true
 cflags   = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=all"]
-cxxflags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=all"]
+dialect_cxxflags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=all"]
 ldflags  = ["-fsanitize=address,undefined"]
 
 # The Web (D-84): wasm32-emscripten. Exceptions, as the libraries that throw
@@ -101,7 +133,7 @@ exceptions = true
 #
 # A symbol map beside each program (<program>.js.symbols: a function's index, its
 # name): a release's stack named, and a split page's first half said by owner
-# (site-devtools site split --names). The program itself is unchanged.
+# (omui-devtools page split --names). The program itself is unchanged.
 # No RTTI on the Web: the code uses none (no dynamic_cast, typeid or std::any anywhere; mtest and the libraries are
 # the same), and every polymorphic class and class template instance carried a type_info with its mangled name —
 # 132 KiB of the site's data, 25,387 B sent before its first frame (the Web-program size design §14). A dialect
@@ -166,7 +198,7 @@ trim_paths = true
 # 1.35, in all 3.51 to 2.38; first frame and frames the same (Chromium). The
 # native release profile stays the one for performance.
 # Linked with LTO: the site's first half sends 25,415 B less, its second half 132,890 B less (§14). The documents reader
-# states its own web profile without it (modules/projects/oweb/reader/mcpp.toml: its parts' cut does not follow
+# states its own web profile without it (modules/projects/oweb/modules/reader/mcpp.toml: its parts' cut does not follow
 # indirect calls yet, §14.8).
 [workspace.profile.web]
 opt        = "z"
@@ -197,4 +229,5 @@ ldflags = ["-Wl,--allow-multiple-definition", "-Wl,--gc-sections"]
 # HarfBuzz's amalgamated unit exceeds COFF's 2^15 sections under GCC; the big
 # object format lifts the limit. Graph-wide, so it reaches that dependency.
 dialect_cxxflags = ["-Wa,-mbig-obj"]
+
 

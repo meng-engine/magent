@@ -2,6 +2,7 @@ module meng.agent;
 
 import std;
 import mlibs.log;
+import mlibs.hash;
 import mlibs.json;
 import mcpplibs.os;
 
@@ -32,22 +33,36 @@ struct Incoming {
 };
 
 // The listener, shared with its accept thread. Once a stop is asked for, that thread touches nothing but this: a
-// listener whose name was removed while it ran can be reached by no connection, so its accept never returns, and
-// stop() lets the thread go holding it (red 146) instead of waiting for it forever.
+// listener whose name was removed while it ran — or removed and taken by another — can be reached by no connection of
+// ours, so its accept never returns, and stop() lets the thread go holding it (red 146) instead of waiting for it forever.
 struct Accepting {
-    ipc::listener listener;
-    std::mutex    handing;  // held while an accepted connection is handed over
+    ipc::listener      listener;
+    std::mutex         handing;  // held while an accepted connection is handed over
+    std::promise<void> left;     // kept as the thread ends
 };
 
 }  // namespace
 
 std::filesystem::path default_directory() {
-    auto base = mcpplibs::os::dirs::runtime();
-    return (base ? *base : mcpplibs::os::dirs::temp()) / "openmui";
+    if (auto base = mcpplibs::os::dirs::runtime()) return *base / "openmui";
+    // Every user's in one place there: a name of this user's own (their home's).
+    const auto home = mcpplibs::os::dirs::home();
+    return mcpplibs::os::dirs::temp() / std::format("openmui-{}", mlibs::hash::sha256_hex(home ? utf8(*home) : std::string()).substr(0, 12));
+}
+
+bool anothers(const std::filesystem::path& directory) { return mcpplibs::os::fs::owner_of(directory) == mcpplibs::os::fs::owner::another_user; }
+
+std::expected<void, std::string> own_directory(const std::filesystem::path& directory) {
+    std::error_code error;
+    const bool made = std::filesystem::create_directories(directory, error);
+    if (anothers(directory)) return std::unexpected(std::format("{} is another user's: give a directory of your own", utf8(directory)));
+    if (made) std::filesystem::permissions(directory, std::filesystem::perms::owner_all, error);
+    return {};
 }
 
 std::vector<EndpointInfo> list(const std::filesystem::path& directory) {
     std::vector<EndpointInfo> out;
+    if (anothers(directory)) return out;
     std::error_code ec;
     for (auto each = std::filesystem::directory_iterator(directory, ec); !ec && each != std::default_sentinel; each.increment(ec)) {
         const auto& entry = *each;
@@ -146,6 +161,7 @@ struct Endpoint::Impl {
             if (!connection) break;
             take(std::move(*connection), true);
         }
+        held->left.set_value();
     }
 };
 
@@ -161,7 +177,7 @@ std::expected<void, std::string> Endpoint::start() {
     Impl& d = *impl_;
     if (d.running) return {};
     std::error_code ec;
-    std::filesystem::create_directories(d.directory, ec);
+    if (auto own = own_directory(d.directory); !own) return own;
     auto listening = ipc::listener::listen(d.directory, d.options.name);
     if (!listening) {
         // A local socket's address is the directory's whole path with the name on a system that binds by path
@@ -200,12 +216,16 @@ void Endpoint::stop() {
     Impl& d = *impl_;
     if (!d.running) return;
     d.acceptor.request_stop();
-    if (ipc::connection::connect(d.directory, d.options.name)) {
-        if (d.acceptor.joinable()) d.acceptor.join();
+    // Reached by its name, the thread sees the stop at once; what answers at the name may be another's by now, and then
+    // it never does.
+    constexpr std::chrono::seconds at_once{1};
+    const auto left = d.accepting->left.get_future();
+    if (ipc::connection::connect(d.directory, d.options.name) && left.wait_for(at_once) == std::future_status::ready) {
+        d.acceptor.join();
         d.accepting->listener.close();
     } else {
-        // Its name is gone (the directory removed while it ran): no connection can wake the accept. Once `handing`
-        // is passed the thread can touch nothing of this endpoint, so it is let go with the listener it holds.
+        // Its name is gone (the directory removed while it ran), or another's: no connection can wake the accept. Once
+        // `handing` is passed the thread can touch nothing of this endpoint, so it is let go with the listener it holds.
         { std::scoped_lock guard(d.accepting->handing); }
         d.acceptor.detach();
         mlibs::log::warn("the endpoint '{}' in {} was no longer reachable by its name: its listener is let go", d.options.name, utf8(d.directory));
@@ -263,7 +283,18 @@ std::size_t Endpoint::pump() {
     std::deque<Incoming> work;
     {
         std::scoped_lock guard(d.lock);
-        work.swap(d.inbox);
+        if (d.options.per_connection == 0) work.swap(d.inbox);
+        else {
+            // Fair and bounded: each connection's first requests, in arrival order; the rest wait, in order.
+            std::map<const Link*, std::size_t> taken;
+            std::deque<Incoming> left;
+            for (Incoming& incoming : d.inbox) {
+                std::size_t& count = taken[incoming.link.get()];
+                if (count++ < d.options.per_connection) work.push_back(std::move(incoming));
+                else left.push_back(std::move(incoming));
+            }
+            d.inbox.swap(left);
+        }
     }
     for (Incoming& incoming : work) {
         auto& session = d.sessions[incoming.link.get()];
@@ -309,6 +340,7 @@ Connection& Connection::operator=(Connection&&) noexcept = default;
 Connection::~Connection() = default;
 
 std::expected<Connection, std::string> Connection::connect(std::string_view name, const std::filesystem::path& directory) {
+    if (anothers(directory)) return std::unexpected(std::format("{} is another user's: no endpoint there is this user's", utf8(directory)));
     auto opened = ipc::connection::connect(directory, name);
     if (!opened) return std::unexpected(std::format("no endpoint '{}' in {}: {}", name, utf8(directory), opened.error().message()));
     auto impl = std::make_unique<Impl>();

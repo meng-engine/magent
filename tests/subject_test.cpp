@@ -5,6 +5,7 @@ import std;
 import openas;
 import meng.agent;
 import meng.agent.control;
+import mlibs.hash;
 import mlibs.json;
 import mlibs.log.api;
 import mlibs.trace.api;
@@ -172,7 +173,7 @@ UTest cases{"agent.subject", [] {
         expect(who.records[0].root()["re"].integer() == 1) << "every record echoes the request's re";
         expect(ask(session, R"({"op":"help"})").records[0].root()["data"]["subjects"][0]["name"].text() == "counter") << "what is asked first when nothing is known";
         const auto own = who.records[0].root()["data"]["session"];
-        expect(eq(own.size(), std::size_t{4}) && own[3]["request"].dump() == R"({"op":"log"})" && eq(own.size(), std::size_t{4}) && own[0]["request"].dump() == R"({"op":"describe","subject":"counter"})" && own[2]["request"]["op"].text() == "find")
+        expect(eq(own.size(), std::size_t{5}) && own[3]["request"].dump() == R"({"op":"log"})" && own[4]["request"].dump() == R"({"op":"presence"})" && own[0]["request"].dump() == R"({"op":"describe","subject":"counter"})" && own[2]["request"]["op"].text() == "find")
             << "the session's own requests: nothing but this answer is needed to go on";
 
         const auto described = ask(session, R"({"op":"describe","subject":"counter"})");
@@ -205,6 +206,30 @@ UTest cases{"agent.subject", [] {
         expect(eq(whole["examples"].size(), std::size_t{1}));
         expect(eq(ask(session, whole["examples"][0].dump()).exit_code(), std::int64_t{0}) && eq(counter.count, std::int64_t{3}));
         expect(!ask(session, R"({"op":"describe","operation":"counter.read"})").records[0].root()["data"]["examples"]) << "none declared, none shown";
+    };
+
+    "described in tiers: a brief that fits a first reading, a task or an operation told whole when it is asked for"_test = [] {
+        static constexpr std::array<control::CatalogEntry, 1> entries{{
+            {{"meter.read", openas::Effect::read, false}, "A reading of the meter: its value, its unit and when it was taken", {}, "json", control::Cost::instant, "", false},
+        }};
+        static constexpr std::array<std::string_view, 1> steps{R"({"op":"meter.read"})"};
+        static constexpr std::array<control::Task, 2> tasks{{{"read", "Read it", steps, "All there is to know of reading."}, {"read-again", "Read it again", steps, "More of the same."}}};
+        agent::CatalogSubject meter("meter", "example.meter@1", entries, {"A meter.", tasks});
+        agent::SubjectSession session({&meter});
+        const auto brief = ask(session, R"({"op":"describe","subject":"meter"})");
+        const auto data = brief.records[0].root()["data"];
+        expect(data["tasks"][0]["doc"].text() == "All there is to know of reading." && !data["tasks"][1]["doc"] && eq(data["tasks"][1]["steps"].size(), std::size_t{1}))
+            << "the first task whole, the next its line and its requests: " << data.dump();
+        expect(data["operations"][0]["summary"].text() == "A reading of the meter") << data["operations"].dump();
+        // Each way on is a request, sent as it is given.
+        expect(eq(data["next"].size(), std::size_t{3}));
+        for (const auto& way : data["next"].items()) expect(eq(ask(session, way["request"].dump()).exit_code(), std::int64_t{0})) << way.dump();
+        const auto task = ask(session, R"({"op":"describe","task":"read-again"})");
+        expect(task.records[0].root()["data"]["doc"].text() == "More of the same." && task.records[0].root()["data"]["subject"].text() == "meter");
+        const auto operation = ask(session, R"({"op":"describe","operation":"meter.read"})");
+        expect(operation.records[0].root()["data"]["summary"].text() == "A reading of the meter: its value, its unit and when it was taken");
+        const auto nobody = ask(session, R"({"op":"describe","task":"write"})");
+        expect(nobody.error() == "not-found" && nobody.records[0].root()["text"].text().value_or("").contains("read-again")) << "the tasks there are are named";
     };
 
     "what is here is found by intent: operations, tasks and what a subject's content names, the best first, each with requests (D-186)"_test = [] {
@@ -355,6 +380,102 @@ UTest cases{"agent.subject", [] {
                kept[1]["outcome"].text() == "invalid-argument" && kept[1]["text"].text().value_or("").contains("needs `to`") && kept[2]["by"]["name"].text() == "ben");
     };
 
+    "the book of facts is a hash chain: `chain` answers its head and links, and finds a line altered, removed or added"_test = [] {
+        Counter counter;
+        const auto file = std::filesystem::temp_directory_path() / "openmui-tests" / "agent-facts" / "chain.jsonl";
+        std::filesystem::remove(file);
+        const auto read_lines = [&] {
+            std::vector<std::string> lines;
+            std::ifstream in(file, std::ios::binary);
+            for (std::string line; std::getline(in, line);) lines.push_back(line);
+            return lines;
+        };
+        const auto write_lines = [&](const std::vector<std::string>& lines) {
+            std::ofstream out(file, std::ios::binary | std::ios::trunc);
+            for (const std::string& line : lines) out << line << '\n';
+        };
+        auto book = agent::Facts::kept_in(file);
+        agent::SubjectSession session({&counter}, {.actor = {openas::Kind::agent, "ada", {}}, .facts = book});
+        for (const int by : {1, 2, 3}) (void)ask(session, std::format(R"({{"op":"counter.add","by":{}}})", by));
+        const auto chained = ask(session, R"({"op":"chain","from":1})");
+        const auto data = chained.records[0].root()["data"];
+        expect(data["head"]["count"].integer() == 3 && data["links"].size() == 2u && data["links"][0]["index"].integer() == 1) << chained.records[0].root().dump();
+        expect(data["links"][1]["hash"].text() == data["head"]["hash"].text() && data["links"][1]["previous"].text() == data["links"][0]["hash"].text());
+        const auto intact = ask(session, R"({"op":"chain","verify":true})");
+        expect(eq(intact.exit_code(), std::int64_t{0}) && intact.records[0].root()["data"]["verified"].boolean() == true);
+        expect(read_lines()[0].contains(",\"link\":\"")) << "each line carries its link";
+        const auto lines = read_lines();
+        // One line altered: found at its place.
+        auto altered = lines;
+        altered[1].replace(altered[1].find("\"by\":2"), 6, "\"by\":9");
+        write_lines(altered);
+        const auto found = ask(session, R"({"op":"chain","verify":true})");
+        expect(eq(found.exit_code(), std::int64_t{1}) && found.records[0].root()["data"]["fault"].text() == "altered" && found.records[0].root()["data"]["index"].integer() == 1)
+            << found.records[0].root().dump();
+        // One removed, or the last cut off: found against the links and against the head the book holds.
+        write_lines({lines[0], lines[2]});
+        const auto removed = book->verify();
+        expect(!removed.has_value() && removed.error().index == 1u);
+        write_lines({lines[0], lines[1]});
+        const auto cut = book->verify();
+        expect(!cut.has_value() && cut.error().fault == mlibs::hash::Break::Fault::truncated);
+        // A line added by another hand, with its link made right, is more than the head the book holds.
+        write_lines(lines);
+        (void)ask(session, R"({"op":"counter.add","by":4})");
+        const auto four = read_lines();
+        write_lines({four[0], four[1], four[2]});
+        auto shorter = agent::Facts::kept_in(file);
+        write_lines(four);
+        const auto added = shorter->verify();
+        expect(!added.has_value() && added.error().fault == mlibs::hash::Break::Fault::extended);
+        expect(agent::verify_book(file, book->head()).has_value());
+        // A book written before chains: its lines linked as they are read, said as `unlinked`.
+        std::vector<std::string> old;
+        for (const std::string& line : four) old.push_back(line.substr(0, line.find(",\"link\":\"")) + "}");
+        write_lines(old);
+        auto upgraded = agent::Facts::kept_in(file);
+        const auto read_back = upgraded->verify();
+        expect(read_back.has_value() && read_back->unlinked == 4u && upgraded->head() == book->head()) << "the same entries, the same chain";
+    };
+
+    "a book copied is checked without its writer: in a file or for the run, the copy against the head kept (CO3)"_test = [] {
+        const auto dir = std::filesystem::temp_directory_path() / std::format("meng-agent-copy-{}", std::random_device{}());
+        std::filesystem::remove_all(dir);
+        Counter counter;
+        // A book kept for the run: each kept fact at its link, in the order recorded — a number taken first and
+        // recorded later comes where it was recorded.
+        auto run = std::make_shared<agent::Facts>(8);
+        const std::uint64_t early = run->reserve();
+        (void)run->record({.subject = "counter", .operation = "counter.add", .outcome = "done"});
+        (void)run->record({.id = early, .subject = "counter", .operation = "counter.set", .outcome = "done"});
+        const auto copied = run->copy_to(dir / "run.jsonl");
+        expect(copied.has_value() && *copied == run->head()) << (copied ? std::string() : copied.error());
+        expect(agent::verify_book(dir / "run.jsonl", run->head()).has_value()) << "the copy is the chain the book holds";
+        // Past its capacity it holds its latest alone: said, not copied in part.
+        for (int count = 0; count < 8; ++count) (void)run->record({.subject = "counter", .operation = "counter.add", .outcome = "done"});
+        const auto partial = run->copy_to(dir / "partial.jsonl");
+        expect(!partial.has_value() && partial.error().contains("latest 8 of 10")) << (partial ? std::string() : partial.error());
+        // A book in a file: the file as it is; a line of the copy changed is found against the head its reader kept.
+        const auto file = dir / "facts.jsonl";
+        auto kept = agent::Facts::kept_in(file);
+        agent::SubjectSession session({&counter}, {.facts = kept});
+        (void)ask(session, R"({"op":"counter.add","by":2})");
+        (void)ask(session, R"({"op":"counter.add","by":3})");
+        const mlibs::hash::Head held = kept->head();
+        expect(kept->copy_to(dir / "copy.jsonl").has_value() && agent::verify_book(dir / "copy.jsonl", held).has_value());
+        expect(!kept->copy_to(file).has_value()) << "the book itself is no copy";
+        std::string text;
+        {
+            std::ifstream in(dir / "copy.jsonl", std::ios::binary);
+            text.assign(std::istreambuf_iterator<char>(in), {});
+        }
+        text.replace(text.find("\"by\":3"), 6, "\"by\":7");
+        std::ofstream(dir / "copy.jsonl", std::ios::binary | std::ios::trunc) << text;
+        const auto changed = agent::verify_book(dir / "copy.jsonl", held);
+        expect(!changed.has_value() && changed.error().index == 1u);
+        std::filesystem::remove_all(dir);
+    };
+
     "a request takes a value from the answer before it: {\"$last\": pointer}, put in before it is decided (D-186)"_test = [] {
         Counter counter;
         agent::SubjectSession session({&counter});
@@ -413,6 +534,27 @@ UTest cases{"agent.subject", [] {
         expect(ask(limited, R"({"op":"counter.add"})").next() == Ways{R"({"op":"describe","subject":"counter"})"});
     };
 
+    "a picture not drawn yet says so, and one that is does not"_test = [] {
+        // A design whose picture another process draws: owed once, then there.
+        struct Later final : agent::DesignSubject {
+            int asked = 0;
+            std::string_view name() const noexcept override { return "later"; }
+            std::string_view interface_name() const noexcept override { return "later@1"; }
+            agent::Capabilities capabilities() const noexcept override { return {.observation = true}; }
+            std::span<const control::CatalogEntry> operations() const noexcept override { return {}; }
+            std::uint64_t state_hash() const override { return 1; }
+            void operate(std::string_view, const agent::Request&, agent::Answer& answer) override { answer.result(); }
+            agent::Facets facets() const noexcept override { return {.preview = true}; }
+            std::expected<agent::Picture, std::string> preview(const agent::PreviewAsk&) override {
+                return agent::Picture{.format = std::string(agent::rgba8), .width = 1, .height = 1, .bytes = std::string(4, '\0'), .pending = asked++ == 0};
+            }
+        } later;
+        agent::SubjectSession session({&later});
+        const auto owed = ask(session, R"({"op":"preview","subject":"later","time":0})"), there = ask(session, R"({"op":"preview","subject":"later","time":0})");
+        expect(owed.records.front().root()["data"]["pending"].boolean() == true);
+        expect(!there.records.front().root()["data"]["pending"] && there.records.front().root()["data"]["hash"]) << "an empty picture that is one says nothing of it";
+    };
+
     "an operation runs and answers its data; what is not here is not-found; a line that is no request is said so"_test = [] {
         Counter counter;
         agent::SubjectSession session({&counter});
@@ -431,6 +573,23 @@ UTest cases{"agent.subject", [] {
         expect(eq(counter.polled, 1));
     };
 
+    "an operation none here has wakes what the host brings for it (a plugin activated by its operations): answered by it, kept from then on"_test = [] {
+        Counter counter;
+        Picture picture;
+        std::vector<std::string> woken;
+        agent::SubjectSession session({&counter}, {.wake = [&](std::string_view operation) {
+                                           woken.emplace_back(operation);
+                                           return operation.starts_with("picture.") ? std::vector<agent::Subject*>{&picture} : std::vector<agent::Subject*>{};
+                                       }});
+        const Answered drawn = ask(session, R"({"op":"picture.draw","format":"png"})");
+        expect(drawn.exit_code() == 0 && woken == std::vector<std::string>{"picture.draw"}) << drawn.error();
+        expect(ask(session, R"({"op":"picture.draw","format":"svg"})").exit_code() == 0);
+        expect(woken.size() == 1u) << "brought once, then among the session's subjects";
+        const Answered missing = ask(session, R"({"op":"nowhere.at.all"})");
+        expect(missing.error() == "not-found" && woken.size() == 2u) << "what nothing brings is not found";
+        expect(ask(session, R"({"op":"counter.read"})").exit_code() == 0 && woken.size() == 2u) << "an operation here wakes nothing";
+    };
+
     "nothing reaches a subject undecided: what a person must agree to waits for the answer, what is refused does not run"_test = [] {
         Counter counter;
         counter.count = 9;
@@ -438,8 +597,12 @@ UTest cases{"agent.subject", [] {
         auto access = std::make_shared<control::Access>(control::Policy{});
         agent::SubjectSession session({&counter}, {.access = access, .actor = {openas::Kind::agent, "reviewer", {}}});
 
-        expect(eq(ask(session, R"({"op":"counter.read","actor":"person:mallory"})").exit_code(), std::int64_t{0})) << "a reading runs";
-        expect(counter.by == "reviewer") << "who asks is the session's to say, not the line's";
+        const auto posed = ask(session, R"({"op":"counter.read","actor":"person:mallory"})");
+        expect(posed.error() == "refused" && counter.by.empty()) << "a person is not named over an agent's connection";
+        expect(eq(ask(session, R"({"op":"counter.read","actor":"agent:second"})").exit_code(), std::int64_t{0}));
+        expect(counter.by == "second") << "who asks is the request's `actor`";
+        expect(eq(ask(session, R"({"op":"counter.read"})").exit_code(), std::int64_t{0}));
+        expect(counter.by == "reviewer") << "else the session's own";
 
         const auto asked = ask(session, R"({"op":"counter.reset"})");
         expect(asked.error() == "needs-answer");
@@ -449,6 +612,11 @@ UTest cases{"agent.subject", [] {
         const auto agreed = ask(session, R"({"op":"counter.reset","answer":"yes"})");
         expect(eq(agreed.exit_code(), std::int64_t{0}));
         expect(eq(counter.count, std::int64_t{0}));
+
+        // A connection proven by a key asks as itself, whatever it names.
+        agent::SubjectSession proven({&counter}, {.actor = {openas::Kind::agent, "keyed", {}}, .proven = true});
+        expect(ask(proven, R"({"op":"counter.read","actor":"agent:second"})").error() == "refused");
+        expect(eq(ask(proven, R"({"op":"counter.read","actor":"agent:keyed"})").exit_code(), std::int64_t{0}));
 
         // A user who allows the reading alone.
         control::Policy narrow;
