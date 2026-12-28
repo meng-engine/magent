@@ -766,6 +766,27 @@ std::string tool_name(std::string_view operation) {
     return out.substr(0, 64);
 }
 
+namespace {
+
+// An answer that carries a picture or a sound (CONTRACT, "Pictures and sounds": its `mime` and its bytes as `base64`): the
+// content a model sees or hears it by; "" for any other.
+std::string seen_or_heard(const json::Node& data) {
+    const std::string mime(data["mime"].text().value_or(""));
+    const auto        bytes = data["base64"].text();
+    const std::string_view type = mime.starts_with("image/") ? "image" : mime.starts_with("audio/") ? "audio" : "";
+    if (type.empty() || !bytes) return {};
+    return std::format(R"({{"type":"{}","data":{},"mimeType":{}}})", type, json_text(*bytes), json_text(mime));
+}
+// The rest of it, in words.
+std::string without_bytes(const json::Node& data) {
+    std::string out;
+    for (const auto& [name, value] : data.members())
+        if (name != "base64") out += std::format("{}{}:{}", out.empty() ? "" : ",", json_text(name), value.dump());
+    return "{" + out + "}";
+}
+
+}  // namespace
+
 std::string mcp_reply(Session& session, std::string_view message, const McpServer& server) {
     const auto document = parsed(message);
     if (!document || !document->root().is_object()) return rpc_error(json::Node(), -32700, "a JSON-RPC message, one a line");
@@ -807,9 +828,12 @@ std::string mcp_reply(Session& session, std::string_view message, const McpServe
             if (!each) continue;
             const auto kind = each->root()["kind"].text();
             if (kind == "result") continue;
-            const std::string text = kind == "data" ? each->root()["data"].dump() : record;
-            if (kind == "data" && ++data == 1 && each->root()["data"].is_object()) structured = text;
+            const auto        given = each->root()["data"];
+            const std::string picture = kind == "data" ? seen_or_heard(given) : std::string();
+            const std::string text = kind != "data" ? record : picture.empty() ? given.dump() : without_bytes(given);
+            if (kind == "data" && ++data == 1 && given.is_object()) structured = text;
             content += std::format(R"({}{{"type":"text","text":{}}})", content.empty() ? "" : ",", json_text(text));
+            if (!picture.empty()) content += "," + picture;
         }
         if (!answered.finished) content += std::format(R"({}{{"type":"text","text":"no answer in time"}})", content.empty() ? "" : ",");
         const bool failed = !answered.finished || answered.exit_code != 0;

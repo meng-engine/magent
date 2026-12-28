@@ -21,6 +21,8 @@ Records, in this order of kinds: `phase`, `progress`, `log`, `notice`, `error`, 
 
 An `error` has a `code` — `needs-answer`, `refused`, `not-found`, `invalid-argument`, `stale`, `timeout`, `failed`, `internal` (one a reader does not know is `failed`) — a text, and `next`: ways out, each `{"why", "request"}` a request to send as it is (openas §6.6); an error that is a domain's (`mlibs.error`) also says its code's way out in words, `hint` (openas §6.1). A `result` of a change carries the number of its fact (`"fact": 7`) and, from the catalog, `next` in the same form as an error's: the reading that shows what it did. A step that is a request is `next`, one in words `hint`: one word each.
 
+Pictures and sounds: a `data` record that carries one has its `mime` and its bytes as `base64`, beside what it says of it. A command line prints the record; an MCP client gets content of that kind (`image`, `audio`), and the rest in words.
+
 ## 3. The session's own requests
 
 | request | answers |

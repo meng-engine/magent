@@ -115,6 +115,26 @@ static UTest cases{"agent.host", [] {
         expect(eq(adds, std::size_t{3})) << log.records.front();
     };
 
+    "an answer that carries a picture is seen by an MCP client, and said without its bytes"_test = [] {
+        class Camera final : public agent::Subject {
+        public:
+            std::string_view    name() const noexcept override { return "camera"; }
+            std::string_view    interface_name() const noexcept override { return "example.camera@1"; }
+            agent::Capabilities capabilities() const noexcept override { return {.observation = true}; }
+            std::span<const control::CatalogEntry> operations() const noexcept override {
+                static constexpr std::array<control::CatalogEntry, 1> all{{{{"camera.shoot", openas::Effect::read, false}, "A picture", {}, "json", control::Cost::bounded, "", false, false, false}}};
+                return all;
+            }
+            void operate(std::string_view, const agent::Request&, agent::Answer& answer) override { answer.data(R"({"width":1,"mime":"image/png","base64":"iVBORw0="})"); }
+        } camera;
+        agent::SubjectSession session({&camera});
+        const auto            called = parsed(agent::mcp_reply(session, R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"camera_shoot"}})"));
+        const auto            content = called.root()["result"]["content"];
+        expect(content[0]["type"].text() == "text" && content[0]["text"].text() == R"({"width":1,"mime":"image/png"})") << content.dump();
+        expect(content[1]["type"].text() == "image" && content[1]["data"].text() == "iVBORw0=" && content[1]["mimeType"].text() == "image/png") << content.dump();
+        expect(!called.root()["result"]["structuredContent"]["base64"]);
+    };
+
     "a failure is a failure through each: the exit code, and MCP's isError with the error's way out"_test = [] {
         Counter counter;
         agent::SubjectSession session({&counter});

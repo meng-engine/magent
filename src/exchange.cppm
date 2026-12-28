@@ -15,8 +15,8 @@ public:
     // A record of the request's answer; `last`: its result, and nothing follows.
     using Heard = std::function<void(std::string_view record, bool last)>;
 
-    // The line to send, with its newline: the request with a number of its own. Error: why it is no request (it is no object
-    // with an `op`, or it has a number already).
+    // The line to send, with its newline: the request with a `re` of its own, which each record of its answer repeats. Error:
+    // why it is no request (it is no object with an `op`, or it has a `re` already).
     [[nodiscard]] std::expected<std::string, std::string> ask(std::string_view request, Heard heard);
     // What came: each whole line of it goes to the request it answers. One that answers nothing asked here is passed over.
     void hear(std::string_view bytes);

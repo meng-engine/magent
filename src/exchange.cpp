@@ -12,10 +12,10 @@ std::expected<std::string, std::string> Exchange::ask(std::string_view request, 
     if (!read) return std::unexpected(std::format("{} ({})", is_one, read.error().text()));
     const auto root = read->root();
     if (!root.is_object() || !root["op"].is_string()) return std::unexpected(std::string(is_one));
-    if (root["id"]) return std::unexpected("a request passed on is numbered by who passes it on: leave `id` out");
+    if (root["re"]) return std::unexpected("a request passed on is numbered by who passes it on: leave `re` out");
     const std::uint64_t number = ++last_;
     asked_.emplace(number, std::move(heard));
-    return std::format("{{\"id\":{},{}\n", number, root.dump().substr(1));
+    return std::format("{{\"re\":{},{}\n", number, root.dump().substr(1));
 }
 
 void Exchange::hear(std::string_view bytes) {

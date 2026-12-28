@@ -20,10 +20,11 @@ class Counts final : public agent::Session {
 public:
     explicit Counts(agent::Caller caller) : caller_(std::move(caller)) {}
     void request(std::string_view line, const agent::Reply& reply) override {
-        const auto comma = line.find(',');
-        const std::string number(line.substr(6, comma - 6));  // {"id":N,…
-        reply(std::format(R"({{"re":{},"kind":"data","data":{{"who":"{}","most":"{}","asked":{}}}}})", number, caller_.actor, openas::name(caller_.most), ++asked_));
-        reply(std::format(R"({{"re":{},"kind":"result","exitCode":0}})", number));
+        const auto request = agent::parse_request(line);
+        expect(fatal(request.has_value()));
+        agent::Answer answer(reply, request->re);
+        answer.data(std::format(R"({{"who":"{}","most":"{}","asked":{}}})", caller_.actor, openas::name(caller_.most), ++asked_));
+        answer.result();
     }
 
 private:
