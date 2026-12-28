@@ -196,6 +196,7 @@ struct Recorder::State {
     std::shared_ptr<Acts> acts;
     RecordOptions         options;
     std::filesystem::path file, objects;
+    std::vector<std::string> places;  // RecordOptions::within as text in a line, as the system writes it and with '/'
     std::ofstream         out;
     std::map<std::string, std::string> texts;     // the files as last looked at (compared as they are: nothing hashed that did not change)
     std::set<std::string>              of_start;  // those there were at the start and have not changed since
@@ -215,9 +216,22 @@ struct Recorder::State {
         if (std::filesystem::exists(os::fs::extended(object), ignored)) return;
         if (const auto written = os::fs::write_atomic(object, text); !written) fail(written.error().message());
     }
+    // A line without the place of the work on this machine: a path in it as from there, the place itself as ".".
+    std::string placeless(std::string_view written) const {
+        std::string text(written);
+        for (const std::string& place : places)
+            for (std::size_t at = text.find(place); at != std::string::npos; at = text.find(place, at)) {
+                const std::string_view after = std::string_view(text).substr(at + place.size());
+                const std::size_t slash = after.starts_with("\\\\") ? 2 : after.starts_with('/') ? 1 : 0;
+                // (`/work/notes` is no part of `/work/notes-old`.)
+                if (slash == 0 && !after.empty() && (std::isalnum(static_cast<unsigned char>(after.front())) || after.front() == '-' || after.front() == '_')) at += place.size();
+                else text.replace(at, place.size() + slash, slash ? "" : "."), ++at;
+            }
+        return text;
+    }
     void line(std::string_view written) {
         ++lines;
-        out << written << '\n';
+        out << placeless(written) << '\n';
         out.flush();
         if (!out) fail("the record cannot be written");
     }
@@ -310,6 +324,15 @@ std::expected<std::unique_ptr<Recorder>, std::string> Recorder::start(std::share
     if (error) return std::unexpected(std::format("`{}`: {}", os::fs::utf8(state->objects), error.message()));
     state->out.open(os::fs::extended(state->file), std::ios::binary | std::ios::trunc);
     if (!state->out) return std::unexpected(std::format("`{}` cannot be written", os::fs::utf8(state->file)));
+    if (!options.within.empty()) {
+        const std::filesystem::path place = std::filesystem::absolute(options.within, error).lexically_normal();
+        for (std::string text : {os::fs::utf8(place), os::fs::generic_utf8(place)}) {
+            while (text.size() > 1 && (text.ends_with('/') || text.ends_with('\\'))) text.pop_back();
+            text = mlibs::quote::json(text);
+            text = text.substr(1, text.size() - 2);  // as it stands within a text of the line
+            if (text.size() > 1 && !std::ranges::contains(state->places, text)) state->places.push_back(std::move(text));
+        }
+    }
     state->texts = options.texts();
     for (const auto& [path, content] : state->texts) state->of_start.insert(path);
     state->line(std::format(R"({{"$format":"requests@1","work":{{"began":{}{},"files":{}}}}})", mlibs::quote::json(options.began), options.window.empty() ? std::string() : std::format(",\"window\":{}", options.window),

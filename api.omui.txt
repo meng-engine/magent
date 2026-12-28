@@ -7,6 +7,7 @@ export import :claims;
 export import :design;
 export import :endpoint;
 export import :envelope;
+export import :exchange;
 export import :facts;
 export import :frames;
 export import :history;
@@ -1006,13 +1007,23 @@ namespace meng::agent {
     virtual void request(std::string_view line, const Reply& reply) = 0;
     virtual void poll();
   };
+  struct Caller {
+    std::string actor;
+    openas::Effect most = openas::Effect::external;
+  };
+  class Wire {
+    virtual ~Wire() = default;
+    [[nodiscard]] virtual std::string read() = 0;
+    virtual bool write(std::string_view bytes) = 0;
+    virtual void shutdown() = 0;
+  };
   struct EndpointOptions {
     std::string name;
     std::filesystem::path directory;
     std::string app;
     std::string interface_name;
     std::string spec;
-    std::function<std::unique_ptr<Session>()> session;
+    std::function<std::unique_ptr<Session>(const Caller& caller)> session;
     std::function<void()> wake;
     std::optional<std::uint16_t> loopback;
     std::size_t per_connection = 0;
@@ -1039,6 +1050,7 @@ namespace meng::agent {
     [[nodiscard]] const std::filesystem::path& directory() const noexcept;
     [[nodiscard]] std::optional<std::uint16_t> loopback_port() const noexcept;
     [[nodiscard]] const std::string& secret() const noexcept;
+    void admit(std::unique_ptr<Wire> wire, Caller caller);
     std::size_t pump();
     [[nodiscard]] std::size_t connections() const;
     void each_session(const std::function<void(Session&)>& visit);
@@ -1120,6 +1132,16 @@ namespace meng::agent {
     [[nodiscard]] bool deferred() const noexcept;
   };
   void answer_within(Answer& answer, std::optional<std::int64_t> budget, std::string_view data, std::string_view left_out);
+}
+== meng.agent:exchange
+namespace meng::agent {
+  class Exchange {
+    using Heard = std::function<void(std::string_view record, bool last)>;
+    [[nodiscard]] std::expected<std::string, std::string> ask(std::string_view request, Heard heard);
+    void hear(std::string_view bytes);
+    void end(std::string_view why);
+    [[nodiscard]] std::size_t waiting() const noexcept;
+  };
 }
 == meng.agent:facts
 namespace meng::agent {
@@ -1652,6 +1674,7 @@ namespace meng::agent {
     bool watched = false;
     std::function<bool(const Act& act)> view;
     std::function<bool(const Act& act)> looking;
+    std::filesystem::path within;
   };
   class Recorder {
     [[nodiscard]] static std::expected<std::unique_ptr<Recorder>, std::string> start(std::shared_ptr<Acts> acts, RecordOptions options);

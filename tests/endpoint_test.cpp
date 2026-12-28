@@ -2,6 +2,7 @@
 // that answers lines, found by name, served at the owner's own safe point.
 import std;
 import meng.agent;
+import openas;
 import mlibs.testing;
 import mcpplibs.mtest;
 
@@ -46,11 +47,79 @@ std::optional<std::string> next(agent::Endpoint& endpoint, agent::Connection& co
 }  // namespace
 
 UTest cases{"agent.endpoint", [] {
+    "a conversation brought to the endpoint, whoever is at its other end said by who brought it; nothing listens"_test = [] {
+        // The two ends of a wire in this process.
+        struct Line {
+            std::mutex              lock;
+            std::condition_variable said;
+            std::string             in, out;
+            bool                    over = false;
+        };
+        class End final : public agent::Wire {
+        public:
+            explicit End(std::shared_ptr<Line> line) : line_(std::move(line)) {}
+            std::string read() override {
+                std::unique_lock held(line_->lock);
+                line_->said.wait(held, [&] { return line_->over || !line_->in.empty(); });
+                return line_->over ? std::string() : std::exchange(line_->in, {});
+            }
+            bool write(std::string_view bytes) override {
+                const std::scoped_lock held(line_->lock);
+                line_->out += bytes;
+                return !line_->over;
+            }
+            void shutdown() override {
+                {
+                    const std::scoped_lock held(line_->lock);
+                    line_->over = true;
+                }
+                line_->said.notify_all();
+            }
+
+        private:
+            std::shared_ptr<Line> line_;
+        };
+        int             polls = 0;
+        agent::Caller   asked;
+        agent::Endpoint endpoint({.name = "world-brought", .session = [&](const agent::Caller& caller) {
+            asked = caller;
+            return std::make_unique<Echo>(polls);
+        }});
+        const auto line = std::make_shared<Line>();
+        endpoint.admit(std::make_unique<End>(line), {.actor = "agent:ada", .most = openas::Effect::reversible});
+        expect(!endpoint.listening() && endpoint.connections() == 1u);
+        const auto says = [&](std::string_view text) {
+            {
+                const std::scoped_lock held(line->lock);
+                line->in = text;
+            }
+            line->said.notify_all();
+        };
+        const auto until = [&](auto is_so) {
+            for (int turn = 0; turn < 2000 && !is_so(); ++turn) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        };
+        std::size_t served = 0;
+        says("one\ntw");
+        until([&] { return (served += endpoint.pump()) >= 1; });
+        expect(eq(served, 1u));
+        expect(asked.actor == "agent:ada" && asked.most == openas::Effect::reversible) << "the session is told, not the request";
+        {
+            const std::scoped_lock held(line->lock);
+            expect(line->out == "heard one\ncount 1\n") << line->out;
+        }
+        says("o\n");
+        until([&] { return (served += endpoint.pump()) >= 2; });
+        expect(eq(served, 2u)) << "a line that came in two pieces is one request";
+        End(line).shutdown();
+        until([&] { return endpoint.pump(), endpoint.connections() == 0; });
+        expect(endpoint.connections() == 0u) << "over with its wire";
+    };
+
     "a program found by name answers lines at its own safe point, a session a connection"_test = [] {
         const auto directory = scratch_dir("agent-kernel");
         int polls = 0;
         agent::Endpoint endpoint({.name = "world-test", .directory = directory, .app = "org.example.world", .interface_name = "example.world@1",
-                                  .spec = "0.1", .session = [&] { return std::make_unique<Echo>(polls); }});
+                                  .spec = "0.1", .session = [&](const auto&) { return std::make_unique<Echo>(polls); }});
         auto started = endpoint.start();
         if (unsupported(started)) return;
         expect(fatal(started.has_value())) << (started ? "" : started.error());
@@ -85,7 +154,7 @@ UTest cases{"agent.endpoint", [] {
         const auto directory = scratch_dir("agent-kernel-loopback");
         int polls = 0;
         agent::Endpoint endpoint({.name = "world-loopback", .directory = directory, .app = "org.example.world",
-                                  .session = [&] { return std::make_unique<Echo>(polls); }, .loopback = 0});
+                                  .session = [&](const auto&) { return std::make_unique<Echo>(polls); }, .loopback = 0});
         auto started = endpoint.start();
         if (unsupported(started)) return;
         expect(fatal(started.has_value())) << (started ? "" : started.error());
@@ -112,7 +181,7 @@ UTest cases{"agent.endpoint", [] {
         const auto directory = scratch_dir("agent-kernel-removed");
         int polls = 0;
         auto endpoint = std::make_unique<agent::Endpoint>(
-            agent::EndpointOptions{.name = "world-removed", .directory = directory, .session = [&] { return std::make_unique<Echo>(polls); }});
+            agent::EndpointOptions{.name = "world-removed", .directory = directory, .session = [&](const auto&) { return std::make_unique<Echo>(polls); }});
         auto started = endpoint->start();
         if (unsupported(started)) return;
         expect(fatal(started.has_value())) << (started ? "" : started.error());
@@ -137,7 +206,7 @@ UTest cases{"agent.endpoint", [] {
         const auto directory = scratch_dir("agent-kernel-taken");
         int polls = 0;
         const auto named = [&] {
-            return std::make_unique<agent::Endpoint>(agent::EndpointOptions{.name = "world-taken", .directory = directory, .session = [&] { return std::make_unique<Echo>(polls); }});
+            return std::make_unique<agent::Endpoint>(agent::EndpointOptions{.name = "world-taken", .directory = directory, .session = [&](const auto&) { return std::make_unique<Echo>(polls); }});
         };
         auto first = named();
         auto started = first->start();

@@ -1,0 +1,29 @@
+# meng.agent.openbus — a program's subjects upon openbus: every program of a system asks them there, each request a call. A
+# package of its own so the kernel knows no bus.
+[package]
+namespace   = "meng.agent"
+name        = "openbus"
+version     = "0.1.0"
+description = "A program's subjects upon openbus: each request a call, its records the replies"
+license     = "Apache-2.0"
+repo        = "https://github.com/meng-engine/magent"
+
+[package.metadata.openmui]
+maturity = "experimental"  # release plan §2.1: stable, preview or experimental (lint maturity)
+separate = "dependency: a bus's node, which a program outside Luban OS leaves out"
+kind = "module"
+agent = { library = "it carries requests to subjects that are described where they are" }
+
+[targets.meng-agent-openbus]
+kind = "lib"
+
+[build]
+sources = ["src/*.cppm", "src/*.cpp"]
+
+[dependencies]
+meng.agent = { path = "../../." }
+openlifa.openas = "0.2.8"
+luban.xbus      = { git = "https://github.com/luban-os/base.git", rev = "4944c3d098a3c5f3a41226a98d5b884a5c3ad227" }
+
+[dev-dependencies]
+mcpplibs.mtest = "0.11.7"

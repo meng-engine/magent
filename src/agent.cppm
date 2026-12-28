@@ -13,6 +13,7 @@ export import :claims;
 export import :design;
 export import :endpoint;
 export import :envelope;
+export import :exchange;
 export import :facts;
 export import :frames;
 export import :history;

@@ -7,11 +7,15 @@
 // served by `pump`, which the owner calls at its safe point — between frames,
 // between steps — where its state may be touched.
 //
+// A conversation can come another way: a desktop hands a program the end of a
+// connection with who is at the other (`admit`). It is served as the others are.
+//
 // This layer carries lines. What a line means (openas's envelope, a subject's
 // protocol) is the session's: one per connection, made by the owner.
 export module meng.agent:endpoint;
 
 import std;
+import openas;
 
 export namespace meng::agent {
 
@@ -28,6 +32,22 @@ public:
     virtual void poll() {}
 };
 
+// Who is at a conversation's other end, by the word of whoever brought them: they do not say it themselves.
+struct Caller {
+    std::string    actor;                           // none: each request says who asks (a connection made at the endpoint)
+    openas::Effect most = openas::Effect::external;  // the most they may do here
+};
+
+// The wire of a conversation brought to the endpoint: bytes, a line of them each request and each answer.
+class Wire {
+public:
+    virtual ~Wire() = default;
+    // Waits for some, on a thread of the endpoint's; none: it is over, or shut down.
+    [[nodiscard]] virtual std::string read() = 0;
+    virtual bool write(std::string_view bytes) = 0;  // false: it is over
+    virtual void shutdown() = 0;                     // from another thread: a read that waits ends
+};
+
 struct EndpointOptions {
     std::string           name;       // the endpoint's name: the program's id
     std::filesystem::path directory;  // default: default_directory()
@@ -36,7 +56,7 @@ struct EndpointOptions {
     std::string interface_name;  // the interface its sessions speak (`openmui.tree@0.1`)
     std::string spec;            // the specification's version
     // A session for a connection, made at its first request.
-    std::function<std::unique_ptr<Session>()> session;
+    std::function<std::unique_ptr<Session>(const Caller& caller)> session;
     // Called from a reading thread when a request arrives: an owner whose loop
     // sleeps until an event wakes it here (it must be thread-safe).
     std::function<void()> wake;
@@ -83,6 +103,10 @@ public:
     // On the loopback (EndpointOptions::loopback): its port and the secret a connection gives first.
     [[nodiscard]] std::optional<std::uint16_t> loopback_port() const noexcept;
     [[nodiscard]] const std::string& secret() const noexcept;
+
+    // A conversation that was brought, served from the next pump on, listening or not; from any thread. It ends with its
+    // wire, or with the endpoint.
+    void admit(std::unique_ptr<Wire> wire, Caller caller);
 
     // Serves what arrived and polls every session; the owner calls it at its
     // safe point. Answers how many requests it served.

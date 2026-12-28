@@ -5,6 +5,7 @@ import std;
 import mcpplibs.mtest;
 import mlibs.json;
 import openas;
+import mcpplibs.os;
 import meng.agent;
 import meng.agent.control;
 import meng.agent.documents;
@@ -224,6 +225,24 @@ static UTest cases{"meng.agent.work", [] {
         expect(!unknown && unknown.error().contains("999999")) << (unknown ? "" : unknown.error());
         const auto backwards = agent::read_requests(before + std::format("{{\"at\":3,\"shown\":{{\"fact\":{},\"began\":3,\"ended\":2}}}}\n", first), "session");
         expect(!backwards && backwards.error().contains("line 4")) << (backwards ? "" : backwards.error());
+    };
+
+    "a record says nothing of where the work lies on this machine: a path in it is written from the work"_test = [] {
+        const auto directory = fresh("placeless"), records = fresh("placeless-records");
+        write(directory / "one.tree.xdef.json", tree);
+        Trees subject(directory);
+        auto book = std::make_shared<agent::Acts>();
+        auto recorder = agent::Recorder::start(book, {.directory = records, .texts = [&] { return subject.sources()->texts(); }, .name = "session", .began = "x", .within = directory});
+        expect(fatal(recorder.has_value()));
+        const std::string place = mcpplibs::os::fs::utf8(directory);
+        const auto ada = std::make_unique<agent::SubjectSession>(std::vector<agent::Subject*>{&subject},
+            agent::SessionOptions{.actor = named(openas::Kind::agent, "ada"), .changes = std::make_shared<agent::Changes>(), .acts = book});
+        for (const std::string& said : {place + "/notes/a.md", place, place + "-old/a.md"})
+            ask(*ada, std::format(R"({{"op":"tree.set","node":"one/a","property":"size","value":7,"because":{}}})", agent::json_text(said)));
+        const std::string kept = read((*recorder)->file());
+        expect(kept.contains("\"notes/a.md\"") && kept.contains("\".\"") && kept.contains("-old/a.md")) << kept;
+        std::string elsewhere = agent::json_text(place + "-old/a.md");
+        expect(kept.contains(elsewhere)) << "another place is as it was said: " << kept;
     };
 
     "a session is recorded as it goes and plays again to the same files"_test = [] {
