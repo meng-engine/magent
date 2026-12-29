@@ -240,4 +240,11 @@ UTest cases{"agent.endpoint", [] {
         agent::Endpoint bare({});
         expect(bare.name() == "openmui-app");
     };
+
+    "a request that has no result yet is not one that was done"_test = [] {
+        int  polls = 0;
+        Echo echo(polls);
+        const agent::Answered answered = agent::answer_to(echo, "silence", std::chrono::milliseconds(5));
+        expect(!answered.finished && answered.exit_code != openas::exit_code::done && answered.records.size() == 2 && polls > 0) << answered.exit_code;
+    };
 }};

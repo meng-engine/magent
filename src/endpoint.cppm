@@ -32,10 +32,10 @@ public:
     virtual void poll() {}
 };
 
-// A request's answer, whole: its records as sent, and the result's exit code.
+// A request's answer, whole: its records as sent, and the result's exit code; one that has not come yet is no success.
 struct Answered {
     std::vector<std::string> records;
-    int                      exit_code = 0;
+    int                      exit_code = openas::exit_code::failed;
     bool                     finished = false;  // a result came (else the session did not answer in time)
 };
 // A request sent and its answer taken: the session pumped until the result comes, for at most `wait`.
