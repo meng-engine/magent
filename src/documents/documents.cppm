@@ -125,6 +125,20 @@ struct Files {
     std::function<std::expected<std::string, std::string>(std::string_view text, std::string_view file)> value = {};
     // Whether what is at a pointer may be one or a list of them (none: nowhere): inserting beside the one makes the list.
     std::function<bool(std::string_view pointer)> one_or_list = {};
+    // Which file names of that suffix are the kind's (none: all).
+    std::function<bool(std::string_view file)> named = {};
+    // A text that does not write its value as it is — a view, by its builders (D-598): where in it what a pointer of the value
+    // names is written, as a pointer of mlibs.ts:source's; a value as the text has one there; the text with room for one, and
+    // whole after a change (its imports). What stands there may be computed: it is what the value is written as.
+    struct Writing {
+        std::function<std::expected<std::string, std::string>(std::string_view text, std::string_view pointer)> at;
+        std::function<std::expected<std::string, std::string>(std::string_view text, std::string_view pointer, const mlibs::json::Node& value)> value;
+        std::function<std::string(std::string text, std::string_view pointer)> room;
+        std::function<std::string(std::string text)> whole;
+        // What an item is written as under another name (none: its name is not written in it).
+        std::function<std::optional<std::string>(std::string_view code, std::string_view name)> named;
+    };
+    std::optional<Writing> writing = {};
     // What a change of the kind's own is made of (empty: the change as it is asked): each a request by `file` and
     // `pointer`, worked out in order — a member's `rename` (its key, `to` the new one) among them.
     std::function<std::expected<std::vector<std::string>, std::string>(std::string_view verb, const mlibs::json::Node& asked, const mlibs::json::Node& root)> steps = {};

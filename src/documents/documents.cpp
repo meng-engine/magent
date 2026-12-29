@@ -166,7 +166,7 @@ std::expected<Document, std::string> Files::open(std::string_view stem) const {
 }
 
 Folder Files::folder() const {
-    return {.directory = directory, .holds = [suffix = suffix](std::string_view file) { return file.ends_with(suffix); }};
+    return {.directory = directory, .holds = [suffix = suffix, named = named](std::string_view file) { return file.ends_with(suffix) && (!named || named(file)); }};
 }
 
 std::map<std::string, std::string> Files::texts() const { return folder().texts(); }
@@ -234,10 +234,55 @@ struct Made {
     std::vector<std::string> undo;
 };
 
+// A document's text changed at a pointer of its value: spliced there, or, where it is written otherwise, where its kind says.
+struct Splices {
+    const Files& files;
+
+    std::optional<std::string> written(const std::string& text, std::string_view pointer) const {
+        if (!files.writing) return source::value_at(text, pointer).transform([](std::string_view found) { return std::string(found); });
+        const auto at = files.writing->at(text, pointer);
+        return at ? source::written_at(text, *at).transform([](std::string_view found) { return std::string(found); }) : std::nullopt;
+    }
+    std::expected<std::string, std::string> of(const std::string& text, std::string_view pointer, const mlibs::json::Node& value) const {
+        return files.writing ? files.writing->value(text, pointer, value) : inline_text(value, static_cast<bool>(files.value));
+    }
+    // `plain`: what is there is a value as it is; one the code works out is not written over.
+    std::expected<std::string, std::string> set(const std::string& text, std::string_view pointer, const std::string& code, bool plain = false) const {
+        if (!files.writing) return assign(text, pointer, code);
+        const std::string with = code == "null" ? text : files.writing->room(text, pointer);
+        const auto at = files.writing->at(with, pointer);
+        if (!at) return std::unexpected(at.error());
+        if (code == "null") return source::written_at(with, *at) ? whole(source::remove(with, *at)) : std::expected<std::string, std::string>(text);
+        return whole(source::set(with, *at, code, !plain));
+    }
+    std::expected<std::string, std::string> insert(const std::string& text, std::string_view list, std::size_t index, const std::string& code) const {
+        if (!files.writing) return source::insert(text, list, index, code);
+        const std::string with = files.writing->room(text, list);
+        const auto at = files.writing->at(with, list);
+        return at ? whole(source::insert(with, *at, index, code)) : std::unexpected(at.error());
+    }
+    std::expected<std::string, std::string> remove(const std::string& text, std::string_view pointer) const {
+        if (!files.writing) return source::remove(text, pointer);
+        const auto at = files.writing->at(text, pointer);
+        return at ? source::remove(text, *at) : std::unexpected(at.error());
+    }
+    std::expected<std::string, std::string> move(const std::string& text, std::string_view pointer, std::string_view to, std::size_t index) const {
+        if (!files.writing) return source::move(text, pointer, to, index);
+        const std::string with = files.writing->room(text, to);
+        const auto from = files.writing->at(with, pointer), into = files.writing->at(with, to);
+        if (!from || !into) return std::unexpected(from ? into.error() : from.error());
+        return source::move(with, *from, *into, index);
+    }
+
+private:
+    std::expected<std::string, std::string> whole(std::expected<std::string, std::string> changed) const { return changed ? files.writing->whole(std::move(*changed)) : changed; }
+};
+
 // `verb` as `asked`, on the draft.
 std::expected<Made, Refusal> make(const Files& files, Draft& draft, std::string_view verb, const mlibs::json::Node& asked) {
     const auto operation = [&] { return std::format("{}.{}", files.name, verb); };
     const auto& locate = files.locate;
+    const Splices splices{files};
     const mlibs::json::Node root = draft.value->root();
     const auto node = asked["node"].text();
     std::string pointer;
@@ -287,7 +332,7 @@ std::expected<Made, Refusal> make(const Files& files, Draft& draft, std::string_
         if (!item || !item.is_object()) return refuse(std::format("`{}` is no item of a list: it is not copied", *from));
         const std::string_view key = item["id"].text() ? "id" : item["name"].text() ? "name" : "";
         std::string json = item.dump();
-        copied_text = std::string(source::value_at(elsewhere ? other_text : draft.text, source_at->pointer).value_or(json));
+        copied_text = splices.written(elsewhere ? other_text : draft.text, source_at->pointer).value_or(files.writing ? std::string() : json);
         if (!key.empty()) {
             const mlibs::json::Node list = root.at(pointer);
             const auto taken = [&](std::string_view one) { return list.is_array() && std::ranges::any_of(list.items(), [&](const auto& each) { return each[key].text() == one; }); };
@@ -297,7 +342,8 @@ std::expected<Made, Refusal> make(const Files& files, Draft& draft, std::string_
             if (name != wanted) {
                 const std::string inside = std::format("/{}", key);
                 json = source::set(json, inside, json_text(name)).value_or(json);
-                copied_text = source::set(copied_text, inside, json_text(name)).value_or(json);
+                if (files.writing) copied_text = files.writing->named(copied_text, name).value_or("");  // (else written anew, by its value)
+                else copied_text = source::set(copied_text, inside, json_text(name)).value_or(json);
             }
         }
         auto parsed = Document::parse(json, "copy");
@@ -313,13 +359,14 @@ std::expected<Made, Refusal> make(const Files& files, Draft& draft, std::string_
     const std::string  kept_as = os::fs::generic_utf8(draft.path);
     const auto now = root.at(pointer);
     const std::string was = now ? now.dump() : std::string("null");
-    const auto written_as = source::value_at(text, pointer);
+    const auto written_as = splices.written(text, pointer);
     const auto keep = [&] {
-        if (written_as && now) replaced().keep(kept_as, was, std::string(*written_as));
+        if (written_as && now) replaced().keep(kept_as, was, *written_as);
     };
-    const auto text_of = [&](const mlibs::json::Node& one) {
+    const auto text_of = [&](const mlibs::json::Node& one, std::string_view at) -> std::expected<std::string, std::string> {
+        if (one.is_null()) return "null";
         if (auto kept = replaced().text(kept_as, one.dump())) return std::move(*kept);
-        return inline_text(one, static_cast<bool>(files.value));
+        return splices.of(text, at, one);
     };
     // A request of this file: its operation and the members after the file.
     const auto request = [&](std::string_view back, const std::string& members) { return std::format(R"({{"op":"{}.{}","file":{},{}}})", files.name, back, json_text(draft.file), members); };
@@ -329,10 +376,11 @@ std::expected<Made, Refusal> make(const Files& files, Draft& draft, std::string_
     std::expected<std::string, std::string> changed = std::unexpected(std::string());
     Made made;
     if (verb == "set") {
-        const std::string written = text_of(value);
+        const auto written = text_of(value, pointer);
+        if (!written) return refuse(written.error());
         keep();
         // A value it has already: written as it is, computed or not.
-        changed = now && same(now, value) ? std::expected<std::string, std::string>(text) : assign(text, pointer, written);
+        changed = now && same(now, value) ? std::expected<std::string, std::string>(text) : splices.set(text, pointer, *written, now && !now.is_object() && !now.is_array() && !last_of(pointer).starts_with("expr") && last_of(pointer) != "type");
         made.said = std::format(R"({},"before":{},"value":{})", at, was, value.dump());
         made.undo = {put_back()};
     } else if (verb == "insert") {
@@ -344,7 +392,7 @@ std::expected<Made, Refusal> make(const Files& files, Draft& draft, std::string_
             if (!now) {
                 // Where one stands alone or a list may be, the first is written alone; elsewhere its list is made with it. Both go with it.
                 const bool alone = files.one_or_list && files.one_or_list(pointer);
-                changed = assign(text, pointer, alone ? written : std::format("[{}]", written));
+                changed = splices.set(text, pointer, alone ? written : std::format("[{}]", written));
                 if (alone) item = pointer;
                 made.undo = {put_back()};
             } else if (!now.is_array() && written_as && files.one_or_list && files.one_or_list(pointer)) {
@@ -352,29 +400,32 @@ std::expected<Made, Refusal> make(const Files& files, Draft& draft, std::string_
                 changed = assign(text, pointer, index == 0 ? std::format("[{}, {}]", written, *written_as) : std::format("[{}, {}]", *written_as, written));
                 made.undo = {put_back()};
             } else {
-                changed = source::insert(text, pointer, static_cast<std::size_t>(index), written);
+                changed = splices.insert(text, pointer, static_cast<std::size_t>(index), written);
                 made.undo = {request("remove", std::format(R"("pointer":{})", json_text(item)))};
             }
         };
-        put(copied ? copied_text : text_of(value));
+        const auto fresh = text_of(value, std::format("{}/{}", pointer, index));
+        if (!fresh && copied_text.empty()) return refuse(fresh.error());
+        put(copied_text.empty() ? *fresh : copied_text);
         // Another document's source that does not give its value here (a name not known here): the values it gave.
         std::string note;
         if (elsewhere && changed)
             if (const auto after = files.read(*changed, draft.file); !after || !same(after->root().at(item), value)) {
                 note = as_values(after ? std::string() : after.error());
-                put(text_of(value));
+                if (!fresh) return refuse(fresh.error());
+                put(*fresh);
             }
         made.said = std::format(R"("pointer":{},"value":{}{})", json_text(item), value.dump(), note);
     } else if (verb == "remove") {
         keep();
-        changed = source::remove(text, pointer);
+        changed = splices.remove(text, pointer);
         made.said = std::format(R"({},"before":{})", at, was);
         made.undo = {root.at(parent_of(pointer)).is_array() ? request("insert", std::format(R"("pointer":{},"index":{},"value":{})", json_text(parent_of(pointer)), last_of(pointer), was))
                                                             : put_back()};
     } else if (verb == "rename") {
         const auto to = asked["to"].text();
         if (!to || to->empty()) return refuse(std::format("`{}` needs `to`, the new name", operation()));
-        changed = source::rename(text, pointer, *to);
+        changed = files.writing ? std::unexpected(std::string("what is called so is called so in the code: change it there")) : source::rename(text, pointer, *to);
         const std::string named = std::format("{}/{}", parent_of(pointer), mlibs::json::escape(*to));
         made.said = std::format(R"("from":{},"pointer":{})", json_text(pointer), json_text(named));
         made.undo = {request("rename", std::format(R"("pointer":{},"to":{})", json_text(named), json_text(last_of(pointer))))};
@@ -394,8 +445,8 @@ std::expected<Made, Refusal> make(const Files& files, Draft& draft, std::string_
         if (!index || *index < 0) return refuse(std::format("`{}` needs `index`, 0 or more", operation()));
         // A list the document has not is made for its first item, and goes with it.
         const bool listed = static_cast<bool>(root.at(to));
-        changed = (listed ? std::expected<std::string, std::string>(text) : assign(text, to, "[]")).and_then([&](const std::string& with) {
-            return source::move(with, pointer, to, static_cast<std::size_t>(*index));
+        changed = (listed || files.writing ? std::expected<std::string, std::string>(text) : assign(text, to, "[]")).and_then([&](const std::string& with) {
+            return splices.move(with, pointer, to, static_cast<std::size_t>(*index));
         });
         const Moved now_at = moved(pointer, to, static_cast<std::size_t>(*index), root.at(to).size());
         made.said = std::format(R"("from":{},"to":{},"index":{},"pointer":{})", json_text(pointer), json_text(to), *index, json_text(now_at.pointer));

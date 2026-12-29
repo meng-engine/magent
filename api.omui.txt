@@ -64,6 +64,15 @@ namespace meng::agent::documents {
     std::function<std::optional<std::string>(std::string_view text, std::string_view file)> refused;
     std::function<std::expected<std::string, std::string>(std::string_view text, std::string_view file)> value = {…};
     std::function<bool(std::string_view pointer)> one_or_list = {…};
+    std::function<bool(std::string_view file)> named = {…};
+    struct Writing {
+      std::function<std::expected<std::string, std::string>(std::string_view text, std::string_view pointer)> at;
+      std::function<std::expected<std::string, std::string>(std::string_view text, std::string_view pointer, const mlibs::json::Node& value)> value;
+      std::function<std::string(std::string text, std::string_view pointer)> room;
+      std::function<std::string(std::string text)> whole;
+      std::function<std::optional<std::string>(std::string_view code, std::string_view name)> named;
+    };
+    std::optional<Writing> writing = {…};
     std::function<std::expected<std::vector<std::string>, std::string>(std::string_view verb, const mlibs::json::Node& asked, const mlibs::json::Node& root)> steps = {…};
     [[nodiscard]] std::filesystem::path path(std::string_view file) const;
     [[nodiscard]] std::expected<mlibs::json::Document, std::string> open(std::string_view stem) const;
