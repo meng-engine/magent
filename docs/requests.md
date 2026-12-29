@@ -8,7 +8,7 @@ A program is found at a local connection named after it (a Unix socket, a named 
 
 ```cpp
 agent::Endpoint endpoint({.name = "sandbox", .app = "org.example.sandbox", .interface_name = "example.world@1",
-                          .session = [&] { return std::make_unique<WorldSession>(world); }});
+                          .session = [&](const auto&) { return std::make_unique<WorldSession>(world); }});
 endpoint.start();
 while (running) {
     world.step();        // the owner's work
@@ -27,7 +27,7 @@ A `Subject` says its name, the interface its operations speak, what it can do, i
 ```cpp
 class World final : public agent::Subject { /* name, interface, capabilities, operations, state_hash, operate */ };
 World world;
-agent::Endpoint endpoint({.name = "sandbox", .session = [&] { return std::make_unique<agent::SubjectSession>(std::vector<agent::Subject*>{&world}, options); }});
+agent::Endpoint endpoint({.name = "sandbox", .session = [&](const auto&) { return std::make_unique<agent::SubjectSession>(std::vector<agent::Subject*>{&world}, options); }});
 // {"op":"subjects"}   {"op":"describe","subject":"world"}   {"op":"world.observe","re":1}
 ```
 

@@ -629,16 +629,21 @@ std::expected<std::string, std::string> with_stretch(std::string_view text, std:
     return out;
 }
 std::expected<std::optional<std::string>, std::string> read_source_edit(mlibs::json::Node value, const std::string* now) {
-    if (!value.is_object() || (!value["find"] && !value["put"])) return read_source(value);
-    const auto find = value["find"].text(), put = value["put"].text();
-    if (!find || !put) return std::unexpected(std::string("one stretch of a source is {\"find\": …, \"put\": …}, both texts"));
+    const bool several = value.is_array();
+    if (!several && (!value.is_object() || (!value["find"] && !value["put"]))) return read_source(value);
     if (!now) return std::unexpected(std::string("it is not there, so no stretch of it is: a new source is given as its whole text"));
-    auto made = with_stretch(*now, *find, *put);
-    if (!made) return std::unexpected(made.error());
-    return std::move(*made);
+    std::string text = *now;
+    for (const mlibs::json::Node& each : several ? value.items() : std::vector{value}) {
+        const auto find = each["find"].text(), put = each["put"].text();
+        if (!find || !put) return std::unexpected(std::string("one stretch of a source is {\"find\": …, \"put\": …}, both texts; several are a list of them"));
+        auto made = with_stretch(text, *find, *put);
+        if (!made) return std::unexpected(made.error());
+        text = std::move(*made);
+    }
+    return text;
 }
 std::expected<SourceChanges, std::string> read_source_edits(mlibs::json::Node given, const std::map<std::string, std::string>& texts) {
-    if (!given.is_object()) return std::unexpected(std::string("sources are given as an object, each one's path to its whole text, or to {\"find\": …, \"put\": …}"));
+    if (!given.is_object()) return std::unexpected(std::string("sources are given as an object, each one's path to its whole text, to {\"find\": …, \"put\": …}, or to a list of those"));
     SourceChanges out;
     for (const auto& [path, value] : given.members()) {
         const auto now = texts.find(std::string(path));

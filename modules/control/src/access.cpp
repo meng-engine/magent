@@ -116,6 +116,16 @@ std::string_view PolicyState::asks(std::string_view operation) const {
         if (layers[index].asks && std::ranges::any_of(*layers[index].asks, [&](const std::string& pattern) { return covers(pattern, operation); })) return layer_names[index];
     return {};
 }
+std::string_view PolicyState::asks_at(std::optional<std::string_view> place) const {
+    for (std::size_t index = 0; index < layers.size(); ++index) {
+        const auto& at = layers[index].asks_at;
+        if (!at || at->empty()) continue;
+        if (!place || holds(*at, *place)) return layer_names[index];
+        const std::array<std::string, 1> whole{std::string(*place)};
+        if (std::ranges::any_of(*at, [&](const std::string& one) { return holds(whole, one); })) return layer_names[index];
+    }
+    return {};
+}
 Session::Session(std::weak_ptr<const void> issuer, std::uint64_t epoch, bool development, openas::Actor owner,
                            Restrictions restrictions)
     : issuer_(std::move(issuer)), epoch_(epoch), development_(development), owner_(std::move(owner)),
@@ -343,6 +353,9 @@ Access::Decided Access::decide_with_basis(std::string_view name, openas::Effect 
         if (const std::string_view layer = policy.asks(asked); out.decision == openas::Decision::run && !out.grant && !layer.empty()) {
             out.decision = openas::Decision::ask;
             out.basis = std::format("the {} layer asks a person first about `{}`", layer, asked);
+        } else if (const std::string_view layer = effect == openas::Effect::read ? std::string_view{} : policy.asks_at(place); out.decision == openas::Decision::run && !out.grant && !layer.empty()) {
+            out.decision = openas::Decision::ask;
+            out.basis = std::format("the {} layer asks a person first about a change at `{}`", layer, place.value_or("?"));
         } else if (granted && out.decision == openas::Decision::run)
             out.basis = development ? std::format("development: the session's owner {}", openas::format(session->owner_))
                                     : std::format("the grant {} ({})", grants_[*granted].number, openas::format(grants[*granted]));

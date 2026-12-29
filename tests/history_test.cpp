@@ -54,6 +54,12 @@ UTest cases{"agent.history", [] {
         const Texts after = agent::with_changes(now, *changes);
         expect(eq(after.at("a.ts"), *once) && eq(after.at("b.ts"), std::string("kept\n")) && !after.contains("c.ts") && eq(after.at("d.ts"), std::string("new\ntwo\n")));
         expect(eq(agent::changed_lines_json(now, after), std::string(R"({"a.ts":[2,2],"d.ts":[1,2]})"))) << agent::changed_lines_json(now, after);
+        // Several stretches of one are one edit, each found in what the one before left; one that is not there refuses them all.
+        const auto two = mlibs::json::Document::parse(R"({"b.ts":[{"find":"kept","put":"kept, and more"},{"find":"more","put":"most"}]})", "texts");
+        const auto both = agent::read_source_edits(two->root(), now);
+        expect(both && both->at("b.ts") == "kept, and most\n") << (both ? "" : both.error());
+        const auto half = mlibs::json::Document::parse(R"({"b.ts":[{"find":"kept","put":"left"},{"find":"kept","put":"x"}]})", "texts");
+        expect(!agent::read_source_edits(half->root(), now));
         const auto absent = mlibs::json::Document::parse(R"({"e.ts":{"find":"x","put":"y"}})", "texts");
         const auto refused = agent::read_source_edits(absent->root(), now);
         expect(!refused && refused.error().contains("`e.ts`") && refused.error().contains("whole text")) << (refused ? "" : refused.error());

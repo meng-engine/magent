@@ -45,6 +45,10 @@ struct Restrictions {
     // decided `ask`, so a session with a book of approvals queues them and the agent goes on. A grant given for one
     // lets it run.
     std::optional<std::vector<std::string>> asks;
+    // Places where a person is asked about a change first, whatever the cap lets run (openas §5.6: a part of an interface
+    // people find their way by): a change at one, under one, or of what holds one. Read, they are as any other. A grant
+    // given for it lets it run.
+    std::optional<std::vector<std::string>> asks_at;
     // The places its requests may reach (openas §5.6): a request, a reading or a change, at none of them — or whose
     // place the system cannot tell — is refused, and so are others' records elsewhere. None: every place.
     std::optional<std::vector<std::string>> places;
@@ -140,6 +144,8 @@ struct PolicyState {
     [[nodiscard]] bool allows(std::string_view operation) const;
     // Whether a layer asks a person first about the operation (Restrictions::asks), and which ("" none).
     [[nodiscard]] std::string_view asks(std::string_view operation) const;
+    // The same of a change at a place (Restrictions::asks_at; none: the system cannot tell, and it is asked about).
+    [[nodiscard]] std::string_view asks_at(std::optional<std::string_view> place) const;
     // Whether a layer names places (Restrictions::places), and whether every one that does holds `place` (none:
     // the system cannot tell, held by none).
     [[nodiscard]] bool bounded() const noexcept;

@@ -131,7 +131,8 @@ using SourceChanges = std::map<std::string, std::optional<std::string>>;
 // lines: more of the text around the one meant tells it apart).
 [[nodiscard]] std::expected<std::string, std::string> with_stretch(std::string_view text, std::string_view find, std::string_view put);
 // A source as an operation that edits it takes it, over what it is now (`now`: none, it is not there): as `read_source`
-// reads it, and {"find": …, "put": …} for one stretch of the text that is there. And several, {path: each}.
+// reads it, {"find": …, "put": …} for one stretch of the text that is there, a list of those for several, one after another. And several
+// sources, {path: each}.
 [[nodiscard]] std::expected<std::optional<std::string>, std::string> read_source_edit(mlibs::json::Node value, const std::string* now);
 [[nodiscard]] std::expected<SourceChanges, std::string> read_source_edits(mlibs::json::Node given, const std::map<std::string, std::string>& texts);
 // Where an edit changed them, as its answer says it: {path: [first, last]}, the lines from 1 of each source that is

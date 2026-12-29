@@ -7,6 +7,7 @@ export import :claims;
 export import :design;
 export import :endpoint;
 export import :envelope;
+export import :exchange;
 export import :facts;
 export import :frames;
 export import :history;
@@ -686,7 +687,7 @@ namespace meng::agent {
     [[nodiscard]] std::vector<Approval> list(std::string_view actor = {…}, bool waiting = false) const;
     [[nodiscard]] std::optional<Approval> find(std::uint64_t id) const;
     std::expected<Approval, std::string> answer(std::uint64_t id, bool yes, std::string_view scope, std::string_view by, std::string_view through = {…});
-    [[nodiscard]] std::optional<Approval> admits(std::optional<std::uint64_t> id, std::string_view actor, std::string_view operation, std::string_view via = {…}, std::string_view about = {…});
+    [[nodiscard]] std::optional<Approval> admits(std::optional<std::uint64_t> id, std::string_view actor, std::string_view operation, std::string_view via = {…}, std::string_view about = {…}, std::string_view request = {…});
     void stop(std::string_view by);
   };
 }
@@ -1006,13 +1007,29 @@ namespace meng::agent {
     virtual void request(std::string_view line, const Reply& reply) = 0;
     virtual void poll();
   };
+  struct Answered {
+    std::vector<std::string> records;
+    int exit_code = 0;
+    bool finished = false;
+  };
+  [[nodiscard]] Answered answer_to(Session& session, std::string_view request, std::chrono::milliseconds wait = std::chrono::seconds(30));
+  struct Caller {
+    std::string actor;
+    openas::Effect most = openas::Effect::external;
+  };
+  class Wire {
+    virtual ~Wire() = default;
+    [[nodiscard]] virtual std::string read() = 0;
+    virtual bool write(std::string_view bytes) = 0;
+    virtual void shutdown() = 0;
+  };
   struct EndpointOptions {
     std::string name;
     std::filesystem::path directory;
     std::string app;
     std::string interface_name;
     std::string spec;
-    std::function<std::unique_ptr<Session>()> session;
+    std::function<std::unique_ptr<Session>(const Caller& caller)> session;
     std::function<void()> wake;
     std::optional<std::uint16_t> loopback;
     std::size_t per_connection = 0;
@@ -1039,6 +1056,7 @@ namespace meng::agent {
     [[nodiscard]] const std::filesystem::path& directory() const noexcept;
     [[nodiscard]] std::optional<std::uint16_t> loopback_port() const noexcept;
     [[nodiscard]] const std::string& secret() const noexcept;
+    void admit(std::unique_ptr<Wire> wire, Caller caller);
     std::size_t pump();
     [[nodiscard]] std::size_t connections() const;
     void each_session(const std::function<void(Session&)>& visit);
@@ -1120,6 +1138,16 @@ namespace meng::agent {
     [[nodiscard]] bool deferred() const noexcept;
   };
   void answer_within(Answer& answer, std::optional<std::int64_t> budget, std::string_view data, std::string_view left_out);
+}
+== meng.agent:exchange
+namespace meng::agent {
+  class Exchange {
+    using Heard = std::function<void(std::string_view record, bool last)>;
+    [[nodiscard]] std::expected<std::string, std::string> ask(std::string_view request, Heard heard);
+    void hear(std::string_view bytes);
+    void end(std::string_view why);
+    [[nodiscard]] std::size_t waiting() const noexcept;
+  };
 }
 == meng.agent:facts
 namespace meng::agent {
@@ -1309,12 +1337,6 @@ namespace meng::agent {
 == meng.agent:host
 namespace meng::agent {
   [[nodiscard]] std::expected<std::string, std::string> request_from(std::span<const std::string_view> arguments);
-  struct Answered {
-    std::vector<std::string> records;
-    int exit_code = 0;
-    bool finished = false;
-  };
-  [[nodiscard]] Answered answer_to(Session& session, std::string_view request, std::chrono::milliseconds wait = std::chrono::seconds(30));
   struct Mount {
     std::string name, summary;
     std::function<int(std::span<const std::string_view>, std::ostream&, std::ostream&)> run;
@@ -1652,6 +1674,7 @@ namespace meng::agent {
     bool watched = false;
     std::function<bool(const Act& act)> view;
     std::function<bool(const Act& act)> looking;
+    std::filesystem::path within;
   };
   class Recorder {
     [[nodiscard]] static std::expected<std::unique_ptr<Recorder>, std::string> start(std::shared_ptr<Acts> acts, RecordOptions options);

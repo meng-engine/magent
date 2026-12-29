@@ -80,6 +80,8 @@ struct RecordOptions {
     // the acts they were, and not asked again; the `undo` of one too. What one left written is put into the record, as a
     // write of its own, before the first later step that reaches for it: changes it, or names it.
     std::function<bool(const Act& act)> looking;
+    // Where the work lies on this machine, which is nobody else's to read: a path in it is written from it. None: as said.
+    std::filesystem::path within;
 };
 
 // Follows a book of acts and writes the record as they end. It holds nothing back and animates nothing. One that ends

@@ -159,6 +159,27 @@ UTest cases{"agent.subject", [] {
         expect(!agent::converse(session, in, out, std::filesystem::temp_directory_path() / "openmui-tests" / "no-such-directory" / "kept.jsonl").has_value());
     };
 
+    "requests passed on over one conversation have their answers apart, whatever a subject answers with"_test = [] {
+        Counter counter;
+        agent::SubjectSession session({&counter});
+        agent::Exchange       exchange;
+        const auto            passed = [&](std::string_view request, std::vector<std::string>& heard) {
+            const auto line = exchange.ask(request, [&heard](std::string_view record, bool last) { heard.push_back(std::string(record) + (last ? " (last)" : "")); });
+            expect(fatal(line.has_value())) << (line ? "" : line.error());
+            return *line;
+        };
+        std::vector<std::string> added, read;
+        const std::string        lines = passed(R"({"op":"counter.add","by":2})", added) + passed(R"({"op":"counter.read"})", read);
+        std::string              said;
+        for (const auto line : lines | std::views::split('\n'))
+            if (!line.empty()) session.request(std::string_view(line), [&](std::string_view record) { said += std::string(record) + "\n"; });
+        for (std::size_t at = 0; at < said.size(); at += 5) exchange.hear(std::string_view(said).substr(at, 5));  // broken anywhere
+        expect(added.size() >= 2u && added.front().contains(R"("count":2)") && added.back().ends_with("(last)")) << said;
+        expect(read.size() >= 2u && read.back().ends_with("(last)") && exchange.waiting() == 0u) << said;
+        expect(!exchange.ask(R"({"op":"counter.read","re":4})", {}).has_value()) << "who passes it on numbers it";
+        expect(exchange.ask(R"({"op":"design.show","id":4})", {}).has_value()) << "`id` is an operation's own";
+    };
+
     "who is here, what each can do, and its operations with their effects"_test = [] {
         Counter counter;
         agent::SubjectSession session({&counter});

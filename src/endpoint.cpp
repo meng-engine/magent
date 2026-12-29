@@ -4,6 +4,7 @@ import std;
 import mlibs.log;
 import mlibs.hash;
 import mlibs.json;
+import openas;
 import mcpplibs.os;
 
 namespace meng::agent {
@@ -20,9 +21,22 @@ std::string utf8(const std::filesystem::path& path) {
     return std::string(reinterpret_cast<const char*>(text.data()), text.size());
 }
 
-// A shared connection: its reader thread and the replies of the serving thread both use it.
+// A connection made at the endpoint's name, or on the loopback.
+class Local final : public Wire {
+public:
+    explicit Local(ipc::connection connection) : connection_(std::move(connection)) {}
+    std::string read() override { return connection_.read().value_or(std::string()); }  // failed as much as closed: over
+    bool write(std::string_view bytes) override { return connection_.write(bytes).has_value(); }
+    void shutdown() override { connection_.shutdown(); }
+
+private:
+    ipc::connection connection_;
+};
+
+// A shared conversation: its reader thread and the replies of the serving thread both use it.
 struct Link {
-    ipc::connection   conn;
+    std::unique_ptr<Wire> wire;
+    Caller                caller;
     std::atomic<bool> open{true};
     bool              proven = true;  // a loopback connection: proven by its first line, the secret
 };
@@ -42,6 +56,23 @@ struct Accepting {
 };
 
 }  // namespace
+
+Answered answer_to(Session& session, std::string_view request, std::chrono::milliseconds wait) {
+    auto answered = std::make_shared<Answered>();
+    session.request(request, [answered](std::string_view line) {
+        answered->records.emplace_back(line);
+        if (const auto document = mlibs::json::Document::parse(line, ""); document && document->root()["kind"].text() == "result") {
+            answered->exit_code = static_cast<int>(document->root()["exitCode"].integer().value_or(1));
+            answered->finished = true;
+        }
+    });
+    const auto until = std::chrono::steady_clock::now() + wait;
+    while (!answered->finished && std::chrono::steady_clock::now() < until) {
+        session.poll();
+        if (!answered->finished) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return std::move(*answered);
+}
 
 std::filesystem::path default_directory() {
     if (auto base = mcpplibs::os::dirs::runtime()) return *base / "openmui";
@@ -98,6 +129,7 @@ struct Endpoint::Impl {
     std::deque<Incoming>                                inbox;
     std::map<const Link*, std::unique_ptr<Session>>     sessions;
     bool                                                running = false;
+    std::string                                         descriptor;  // as it was written here
 
     explicit Impl(EndpointOptions given) : options(std::move(given)) {}
 
@@ -105,10 +137,9 @@ struct Endpoint::Impl {
         std::string buffer;
         // Its read blocks until there is something (no wake-ups at rest): stop() and a dropped link shut it down.
         while (!stop.stop_requested() && link->open) {
-            auto got = link->conn.read();
-            if (!got) break;            // closed or failed
-            if (got->empty()) break;    // end of stream, or shut down
-            buffer += *got;
+            const std::string got = link->wire->read();
+            if (got.empty()) break;
+            buffer += got;
             for (auto nl = buffer.find('\n'); nl != std::string::npos; nl = buffer.find('\n')) {
                 std::string line = buffer.substr(0, nl);
                 buffer.erase(0, nl + 1);
@@ -133,9 +164,10 @@ struct Endpoint::Impl {
         link->open = false;
     }
 
-    void take(ipc::connection connection, bool proven) {
+    void take(std::unique_ptr<Wire> wire, Caller caller, bool proven) {
         auto link = std::make_shared<Link>();
-        link->conn = std::move(connection);
+        link->wire = std::move(wire);
+        link->caller = std::move(caller);
         link->proven = proven;
         std::scoped_lock guard(lock);
         links.push_back(link);
@@ -147,7 +179,7 @@ struct Endpoint::Impl {
             auto connection = loopback->accept();
             if (stop.stop_requested()) break;  // the connection stop() made to wake this
             if (!connection) continue;
-            take(std::move(*connection), false);
+            take(std::make_unique<Local>(std::move(*connection)), {}, false);
         }
     }
 
@@ -159,9 +191,27 @@ struct Endpoint::Impl {
             std::scoped_lock guard(held->handing);
             if (stop.stop_requested()) break;
             if (!connection) break;
-            take(std::move(*connection), true);
+            take(std::make_unique<Local>(std::move(*connection)), {}, true);
         }
         held->left.set_value();
+    }
+
+    // Every conversation let go, with its session.
+    void part() {
+        std::vector<std::jthread> ending;
+        {
+            std::scoped_lock guard(lock);
+            for (auto& link : links) {
+                link->open = false;
+                link->wire->shutdown();  // a reader blocked in its read wakes with the end
+            }
+            ending = std::move(readers);
+        }
+        for (auto& reader : ending) reader.request_stop();
+        ending.clear();  // joins
+        links.clear();
+        sessions.clear();
+        inbox.clear();
     }
 };
 
@@ -204,7 +254,9 @@ std::expected<void, std::string> Endpoint::start() {
         descriptor += std::format(",\"port\":{}", d.loopback->port());
         d.loopback_acceptor = std::jthread([&d](std::stop_token stop) { d.accept_loopback(stop); });
     }
-    descriptor += '}';
+    // Told from another's that takes the name later (`stop`).
+    descriptor += std::format(",\"instance\":{}}}", json_text(mcpplibs::os::random::hex(8).value_or("")));
+    d.descriptor = descriptor;
     if (auto written = mcpplibs::os::fs::write_atomic(d.directory / (d.options.name + std::string(descriptor_suffix)), descriptor); !written)
         mlibs::log::warn("the endpoint descriptor was not written: {}", written.error().message());
     d.acceptor = std::jthread([&d, held = d.accepting](std::stop_token stop) { d.accept_loop(stop, held); });
@@ -214,15 +266,21 @@ std::expected<void, std::string> Endpoint::start() {
 
 void Endpoint::stop() {
     Impl& d = *impl_;
-    if (!d.running) return;
+    if (!d.running) return d.part();  // what was brought to it ends too
     d.acceptor.request_stop();
     // Reached by its name, the thread sees the stop at once; what answers at the name may be another's by now, and then
     // it never does.
     constexpr std::chrono::seconds at_once{1};
+    const std::filesystem::path described = d.directory / (d.options.name + std::string(descriptor_suffix));
+    const bool own = mcpplibs::os::fs::read(described).value_or("") == d.descriptor;
     const auto left = d.accepting->left.get_future();
-    if (ipc::connection::connect(d.directory, d.options.name) && left.wait_for(at_once) == std::future_status::ready) {
-        d.acceptor.join();
+    const bool ended = ipc::connection::connect(d.directory, d.options.name) && left.wait_for(at_once) == std::future_status::ready;
+    if (ended) d.acceptor.join();
+    if (ended && own) {
         d.accepting->listener.close();
+    } else if (ended) {
+        // Closing takes the name away, which is another's now: the listener is kept unclosed.
+        (void)new std::shared_ptr(d.accepting);
     } else {
         // Its name is gone (the directory removed while it ran), or another's: no connection can wake the accept. Once
         // `handing` is passed the thread can touch nothing of this endpoint, so it is let go with the listener it holds.
@@ -239,26 +297,13 @@ void Endpoint::stop() {
         d.loopback->close();
         d.loopback.reset();
     }
-    std::vector<std::jthread> readers;
-    {
-        std::scoped_lock guard(d.lock);
-        for (auto& link : d.links) {
-            link->open = false;
-            link->conn.shutdown();  // a reader blocked in its read wakes with the end
-        }
-        readers = std::move(d.readers);
-    }
-    for (auto& reader : readers) reader.request_stop();
-    readers.clear();  // joins
-    for (auto& link : d.links) link->conn.close();
-    d.links.clear();
-    d.sessions.clear();
-    d.inbox.clear();
+    d.part();
     std::error_code ec;
-    std::filesystem::remove(d.directory / (d.options.name + std::string(descriptor_suffix)), ec);
-    std::filesystem::remove(d.directory / (d.options.name + ".secret"), ec);
+    if (own) std::filesystem::remove(described, ec), std::filesystem::remove(d.directory / (d.options.name + ".secret"), ec);
     d.running = false;
 }
+
+void Endpoint::admit(std::unique_ptr<Wire> wire, Caller caller) { impl_->take(std::move(wire), std::move(caller), true); }
 
 bool Endpoint::listening() const noexcept { return impl_->running; }
 const std::string& Endpoint::name() const noexcept { return impl_->options.name; }
@@ -298,7 +343,7 @@ std::size_t Endpoint::pump() {
     }
     for (Incoming& incoming : work) {
         auto& session = d.sessions[incoming.link.get()];
-        if (!session && d.options.session) session = d.options.session();
+        if (!session && d.options.session) session = d.options.session(incoming.link->caller);
         if (!session) continue;  // an endpoint nobody answers at
         std::weak_ptr<Link> weak = incoming.link;
         session->request(incoming.line, [weak](std::string_view line) {
@@ -306,7 +351,7 @@ std::size_t Endpoint::pump() {
             if (!link || !link->open) return;
             std::string out(line);
             out += '\n';
-            if (!link->conn.write(out)) link->open = false;
+            if (!link->wire->write(out)) link->open = false;
         });
     }
     for (auto& [link, session] : d.sessions)
@@ -316,7 +361,7 @@ std::size_t Endpoint::pump() {
         std::scoped_lock guard(d.lock);
         for (auto it = d.links.begin(); it != d.links.end();) {
             if (!(*it)->open && !std::ranges::any_of(d.inbox, [&](const Incoming& waiting) { return waiting.link == *it; })) {
-                (*it)->conn.shutdown();  // its reader, if still in a read, ends
+                (*it)->wire->shutdown();  // its reader, if still in a read, ends
                 d.sessions.erase(it->get());
                 it = d.links.erase(it);
             } else {
