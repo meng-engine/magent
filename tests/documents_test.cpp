@@ -242,7 +242,7 @@ UTest cases{"meng.agent.documents", [] {
         int moved = 0;
         for (int round = 0; round < 400; ++round) {
             const auto before = files.open("one");
-            expect(fatal(before.has_value())) << before.error();
+            expect(fatal(before.has_value())) << (before ? "" : before.error());
             std::vector<std::string> items;
             std::vector<std::pair<std::string, std::size_t>> lists;
             places(before->root(), "", items, lists);

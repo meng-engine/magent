@@ -713,7 +713,7 @@ int command_line(Session& session, std::span<const std::string_view> arguments, 
     if (given.size() > 1 && !given.front().starts_with("-") && std::ranges::any_of(given | std::views::drop(1), [](std::string_view word) { return word == "--help" || word == "-h"; })) {
         const Answered described = answer_to(session, own_word ? std::string(R"({"op":"help"})") : std::format(R"({{"op":"describe","operation":{}}})", json_text(given.front())));
         for (const std::string& record : described.records) std::println(out, "{}", record);
-        return described.finished ? described.exit_code : 1;
+        return described.exit_code;
     }
     const auto words = given.empty() ? std::vector<std::string>{} : named_in_order(session, given);
     if (!words) {
